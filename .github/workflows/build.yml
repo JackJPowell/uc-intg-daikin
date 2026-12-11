@@ -1,0 +1,16 @@
+name: "Build & Release"
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    uses: JackJPowell/uc-intg-build/.github/workflows/build.yml@v1.0.1
+    permissions:
+      contents: write
+      actions: read
+      packages: write
+    with:
+      pyinstaller-args: '["--strip", "--collect-all", "zeroconf"]'

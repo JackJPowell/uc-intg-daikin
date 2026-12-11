@@ -1,31 +1,24 @@
 [project]
-# TODO: Update project name to match your integration
-name = "uc-intg-template"
+name = "uc-intg-daikin"
 version = "0.1.0"
-description = "Unfolded Circle Integration Template"
+description = "Daikin local controller integration for Unfolded Circle"
 readme = "README.md"
 requires-python = ">=3.14"
 license = "MPL-2.0"
 
-# TODO: Update author information
 authors = [
-    { name = "Your Name", email = "your.email@example.com" }
+    { name = "Jack Powell" }
 ]
 
-# TODO: Update repository URL
-urls.Homepage = "https://github.com/yourusername/uc-intg-yourdevice"
-urls.Repository = "https://github.com/yourusername/uc-intg-yourdevice"
+urls.Homepage = "https://github.com/JackJPowell/uc-intg-daikin"
+urls.Repository = "https://github.com/JackJPowell/uc-intg-daikin"
 
 dependencies = [
     # Core dependencies
     "ucapi==0.8.0",
     "ucapi-framework==1.12.5",
     "pyee>=9.0",
-    
-    # Discovery protocols
-    
-    # TODO: Add your device-specific library here
-    # "your-device-library==1.0.0",
+    "pydaikin==2.24.1",
 ]
 
 [dependency-groups]
@@ -49,15 +42,15 @@ line-length = 120
 select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["const", "device", "discover", "driver", "media_player", "setup"]
+known-first-party = ["const", "device", "discover", "driver", "entities", "setup"]
 
 [tool.ty.environment]
 python-version = "3.14"
-extra-paths = ["intg-template"]
+extra-paths = ["intg-daikin"]
 
 [tool.ty.src]
-include = ["intg-template"]
+include = ["intg-daikin"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["intg-template"]
+pythonpath = ["intg-daikin"]

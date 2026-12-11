@@ -1,14 +1,9 @@
-# Integration Template Changelog
+# Daikin integration changelog
 
-All notable changes to this project will be documented in this file.
+## v0.1.0 - 12-11-2026
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-## Unreleased
-
----
-
-## v0.1.0 - 2025-12-03
-### Added
-- Initial template release
+- Control your Daikin air conditioner directly from your remote.
+- Easily find your air conditioner on your network or enter its address.
+- Adjust temperature, operating mode, fan speed, swing, and presets.
+- View temperature, humidity, and energy use.
+- Control individual zones, air purification, and power limits on supported models.

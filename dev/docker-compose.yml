@@ -1,6 +1,5 @@
 # Docker Compose for development with the UC Core Simulator
-# TODO: Update the name and hostname for your integration
-name: integration-template
+name: integration-daikin
 
 services:
   # Unfolded Circle Core Simulator for testing
@@ -17,14 +16,13 @@ services:
       - simulator-data:/data
 
   # Your integration service
-  # TODO: Rename 'intg-template' to match your integration folder
-  intg-template:
+  intg-daikin:
      build:
        context: ../
        dockerfile: ./dev/Dockerfile
-     hostname: template
+     hostname: daikin
      # nodemon watches for file changes and auto-restarts
-     command: bash -c "UC_INTEGRATION_INTERFACE=$$(hostname -i) exec nodemon -e py,json --exec '/opt/venv/bin/python -u' intg-template/driver.py"
+     command: bash -c "UC_INTEGRATION_INTERFACE=$$(hostname -i) exec nodemon -e py,json --exec '/opt/venv/bin/python -u' intg-daikin/driver.py"
      volumes:
        - ../:/app
 

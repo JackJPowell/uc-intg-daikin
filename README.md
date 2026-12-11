@@ -1,196 +1,113 @@
-# Unfolded Circle Integration Template
+# Daikin integration for Unfolded Circle
 
-A template repository for creating [Unfolded Circle Remote Two/3](https://www.unfoldedcircle.com/) integration drivers using the [ucapi-framework](https://github.com/jackjpowell/ucapi-framework).
+Control local Daikin air conditioners with Remote Two/3 using
+[ucapi-framework](https://github.com/JackJPowell/ucapi-framework) and
+[pydaikin](https://github.com/fredrike/pydaikin). No Home Assistant instance or cloud account is required.
 
-## Getting Started
+The feature coverage follows [Home Assistant's Daikin integration](https://www.home-assistant.io/integrations/daikin/).
+Actual entities depend on the controller's reported capabilities.
 
-1. **Clone or use this template** to create your own integration repository
-2. **Rename the integration folder** from `intg-template` to `intg-yourdevice`
-3. **Update the following files** with your device-specific information:
-   - `driver.json` - Integration metadata (name, description, developer info)
-   - `intg-template/const.py` - Device configuration and constants
-   - `intg-template/device.py` - Device communication logic
-   - `intg-template/media_player.py` - Media player entity implementation
-   - `intg-template/setup.py` - Setup flow and configuration forms
-   - `intg-template/discover.py` - Device discovery (if applicable)
+| Control or measurement | Remote entity |
+| --- | --- |
+| Power, heat, cool, automatic heat/cool, fan only, target and current temperature | Climate |
+| All operating modes, including dry | Mode select |
+| Fan speed and swing | Separate selects, plus climate fan commands |
+| None, away/holiday, eco, boost | Preset select |
+| Unit power and streamer air purifier | Switches |
+| AirBase/SKYFi zones | One switch per configured zone |
+| Zone target temperatures, when temperature tables are available | One climate per zone |
+| Inside/outside temperature, current/target humidity, compressor frequency | Sensors |
+| Heating/cooling consumption, energy today, compressor power and energy | Sensors |
+| Demand control | Enable switch, manual/auto select, 40–100% power limit number |
 
-## Project Structure
+UC's climate API has no dry state or swing/preset controls. Dry appears as `UNKNOWN` on the climate entity;
+the mode select reports and controls it explicitly. Selects also provide fan control on Remote versions whose
+climate UI does not expose fan controls. All temperatures use Celsius; temperature sensor display conversion
+is handled by the Remote. Target steps come from pydaikin, including its whole-degree fallback detection.
 
-```
-├── driver.json              # Integration metadata and configuration
-├── intg-template/           # Main integration code (rename this folder)
-│   ├── const.py             # Constants and device configuration dataclass
-│   ├── device.py            # Device communication and state management
-│   ├── discover.py          # Network device discovery
-│   ├── driver.py            # Main entry point
-│   ├── media_player.py      # Media player entity
-│   └── setup.py             # Setup flow and user configuration
-├── config/                  # Runtime configuration storage
-├── Dockerfile               # Container build configuration
-├── pyproject.toml           # Python dependencies and tool groups
-└── uv.lock                  # Preferred dependency baseline
-```
+Zone switches and climate entities share the same controller state. Zone power commands never change main
+system power. Zone temperature changes require system heat/cool mode and remain within ±2 °C of its target;
+they can be stored while that zone is disabled. Zones named `-` are omitted.
 
-## Development
+The streamer switch follows Home Assistant's capability assumption: advanced-mode support does not guarantee
+that every controller has a streamer. Energy measurements and estimates have the controller's native update
+cadence, which can be hourly. Missing measurements are reported as unknown. Multiple indoor units may report
+the same outdoor compressor totals.
 
-### Prerequisites
+## Supported controllers
 
-- Python 3.14 or newer
-- [uv](https://docs.astral.sh/uv/getting-started/installation/) (latest; CI and Docker also use latest)
-- Docker (optional, for containerized deployment)
+Controller detection is delegated to pydaikin 2.24.1: BRP069/BRP072 local controllers, API-key BRP072C,
+BRP084 with a supported local API, AirBase and password-protected SKYFi. Cloud-only ONECTA adapters without
+a local API cannot be controlled. Hardware-specific functionality still needs validation on physical devices.
 
-### Local Development
+## Setup
 
-1. Install runtime and development dependencies:
-   ```bash
-   uv sync
-   ```
+1. Install and start the integration on your Remote or another machine on the controller's network.
+2. Add the Daikin integration in the Remote configurator.
+3. Select a discovered controller or enter its IP address/hostname manually.
+4. Enter an API key or SKYFi password if required; otherwise leave both blank.
+5. Choose a polling interval (5–300 seconds, default 15) and add the desired entities.
 
-2. Enable the tag version check once per clone:
-   ```bash
-   bash setup.sh
-   ```
+Multiple controllers can be added through the framework's setup flow. Configuration uses the controller's MAC
+address where available, with the library's address fallback for controllers that do not report one.
+Credentials are stored in the local integration configuration. UDP discovery uses local port 30000 and
+controller port 30050; manual entry is useful across subnets. Controller access uses local HTTP, HTTPS for
+BRP072C, or port 2000 for SKYFi. Region changes remain a controller administration operation via the endpoint
+linked in the Home Assistant documentation.
 
-3. Run the integration:
-   ```bash
-   uv run python intg-template/driver.py
-   ```
+## Run from source
 
-Declare runtime dependencies with `uv add LIBRARY` and tooling with
-`uv add --group test TOOL`, `uv add --group lint TOOL`, or `uv add --group typing TOOL`.
-Commit both `pyproject.toml` and `uv.lock`. The `dev` group includes these groups
-and `build`; `build` retains `pip-licenses` for license generation.
-See [code guidelines](docs/code_guidelines.md) for tool commands.
+Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
 
-`uv sync`, `uv run`, and `uv lock` automatically refresh stale lockfile metadata,
-including version-only changes. Existing compatible pins remain preferred; use
-`uv lock --upgrade-package PACKAGE` for deliberate upgrades. CI and Docker may
-refresh their own lockfile copies without committing them back. Keep the committed
-lockfile current to reduce differences between separately resolved builds.
-
-The existing development container and Core Simulator can be started with:
-
-```bash
-docker compose -f dev/docker-compose.yml up --build
+```sh
+uv sync --group dev
+uv run python intg-daikin/driver.py
 ```
 
-It retains nodemon reload and the `/app` source mount; dependencies are installed
-at image build time in `/opt/venv` outside that mount. Rebuild after dependency
-changes. Update `.python-version` and both existing Docker base images together
-when changing Python versions.
+Useful environment variables:
 
-### Environment Variables
+| Variable | Purpose |
+| --- | --- |
+| `UC_CONFIG_HOME` | Persistent configuration directory |
+| `UC_LOG_LEVEL` | Integration log level; default `INFO` |
+| `UC_INTEGRATION_INTERFACE` | Bind address; default `0.0.0.0` |
+| `UC_INTEGRATION_HTTP_PORT` | Integration port; default `9090` |
+| `UC_DISABLE_MDNS_PUBLISH` | Disable integration advertisement if set to `true` |
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `UC_LOG_LEVEL` | Logging level (DEBUG, INFO, WARNING, ERROR) | `DEBUG` |
-| `UC_CONFIG_HOME` | Configuration directory path | `/config` |
-| `UC_INTEGRATION_INTERFACE` | Network interface to bind | `0.0.0.0` |
-| `UC_INTEGRATION_HTTP_PORT` | HTTP port for the integration | `9090` |
-| `UC_DISABLE_MDNS_PUBLISH` | Disable mDNS advertisement | `false` |
+## Docker
 
-## Deployment
-
-### Install on Remote
-
-1. Build the integration package (tar.gz file)
-2. Upload via the Remote's web configurator under Integrations
-3. Configure your device through the setup wizard
-
-### Releases
-
-Update `driver.json`, `[project].version` in `pyproject.toml`, and `CHANGELOG.md`
-(with a `## vX.Y.Z` heading, optionally followed by a date), then run `uv lock` and commit the changes. Push a
-`vX.Y.Z` tag at that commit, or run **Build & Release** manually with `X.Y.Z`
-(without `v`) on the matching commit. The hook checks the tagged commit, and CI
-checks the checked-out release metadata. No release-please workflow is used.
-
-The workflow builds natively on `ubuntu-22.04-arm` (glibc 2.35) with Python 3.14:
-
-```bash
-uv run --no-dev --group build pyinstaller --clean --onedir \
-  --name intg-your_device_driver --collect-all zeroconf intg-template/driver.py
+```sh
+docker build -t uc-intg-daikin .
+docker run --rm --network host -v "$PWD/config:/config" uc-intg-daikin
 ```
 
-It packages `uc-intg-<driver_id>-<version>-aarch64.tar.gz` with `driver.json` and
-`bin/driver` plus `bin/_internal/` directly at the archive root. The installer hash
-file uses `sha256  <digest>  <archive>`. Docker builds for `linux/amd64` and
-`linux/arm64` run concurrently, publishing to the existing GHCR destination with
-`latest` and `vX.Y.Z` tags for both tag and manual releases. The public, non-draft,
-non-prerelease GitHub release waits for both builds and uses that version's changelog.
+Host networking lets discovery broadcasts reach local controllers on Linux. Use a persistent `/config`
+volume. For development with the UC Core Simulator, run `docker compose -f dev/docker-compose.yml up --build`.
 
-uv intentionally tracks the latest release in CI and Docker; independently started
-builds may therefore use different tool versions. The lockfile remains committed.
-Before accepting a release, run ARM64 CI, inspect the interpreter, bootloader and
-native libraries against the glibc baseline, verify both Docker architectures, and
-test on a device with glibc 2.38. A local x86_64 build does not establish device compatibility.
+## Development and packaging
 
-### Docker
-
-```bash
-docker run -d \
-  --name=uc-intg-yourdevice \
-  --network host \
-  -v $(pwd)/config:/config \
-  --restart unless-stopped \
-  ghcr.io/yourusername/uc-intg-yourdevice:latest
+```sh
+uv run ruff check intg-daikin tests
+uv run ruff format --check intg-daikin tests
+uv run ty check
+uv run pytest
 ```
 
-### Docker Compose
+Tests use real framework entities and pydaikin data models with isolated network calls. They cover capability
+selection, command validation, zone synchronization, setup, authentication, discovery, serialization and
+connection recovery. They do not replace testing on a controller and Remote.
 
-Both images and the development reload command explicitly use
-`/opt/venv/bin/python`, so a persisted `PATH` cannot select a different Python.
-After upgrading an existing deployment, remove any persisted custom startup
-command to use the image default, or replace it with
-`/opt/venv/bin/python -u intg-template/driver.py` (keep any application arguments).
-For Compose, the equivalent override is
-`command: ["/opt/venv/bin/python", "-u", "intg-template/driver.py"]`.
-Recreate the container with its existing configuration volume mounted at `/config`;
-retain the same host directory or named volume and do not delete it (avoid
-`docker compose down -v`). Keep existing ports and other deployment settings.
+The entry point is `intg-daikin/driver.py`. `Device` subclasses `ExternalClientDevice`; the framework handles
+connection recovery, while the integration owns its aiohttp session and polling task. Commands and polling
+share one lock. Entity factories run after connection so unsupported features are not advertised.
 
-```yaml
-services:
-  uc-intg-yourdevice:
-    image: ghcr.io/yourusername/uc-intg-yourdevice:latest
-    container_name: uc-intg-yourdevice
-    network_mode: host
-    volumes:
-      - ./config:/config
-    restart: unless-stopped
+The release workflow uses the shared integration builder and collects pydaikin's controller modules.
+For a local executable:
+
+```sh
+uv run pyinstaller --onefile --name uc-intg-daikin --collect-all pydaikin intg-daikin/driver.py
 ```
 
-## Customization Guide
-
-### Adding Entity Types
-
-The template includes a Media Player entity. To add additional entity types:
-
-1. Create a new entity file (e.g., `light.py`, `switch.py`, `climate.py`)
-2. Import and add the entity class to `driver.py`:
-   ```python
-   driver = BaseIntegrationDriver(device_class=Device, entity_classes=[DeviceMediaPlayer, DeviceLight])
-   ```
-
-### Implementing Device Communication
-
-In `device.py`, implement the communication methods for your device:
-
-1. `connect()` - Establish connection to the device
-2. `disconnect()` - Clean up connection
-3. `verify_connection()` - Check device availability and get current state
-4. Device-specific methods (power control, volume, etc.)
-
-### Customizing the Setup Flow
-
-In `setup.py`, modify the `_MANUAL_INPUT_SCHEMA` to add fields for your device's configuration (IP, port, credentials, etc.).
-
-## Resources
-
-- [UC Integration Python Library](https://github.com/aitatoi/integration-python-library)
-- [UCAPI Framework](https://github.com/jackjpowell/ucapi-framework)
-- [Unfolded Circle Developer Documentation](https://github.com/unfoldedcircle/core-api)
-
-## License
-
-Mozilla Public License Version 2.0 - see [LICENSE](LICENSE) for details.
+Keep `driver.json` alongside the executable. Integration sources retain the MPL-2.0 license;
+pydaikin is GPL-3.0-or-later. Dependency license information and generation instructions are in
+[docs/licenses.md](docs/licenses.md).

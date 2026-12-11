@@ -13,9 +13,8 @@ RUN apt-get update && apt-get install -y npm && npm install -g nodemon
 
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --no-install-project
-RUN /opt/venv/bin/python -c "import ucapi, ucapi_framework, pyee"
+RUN /opt/venv/bin/python -c "import ucapi, ucapi_framework, pydaikin"
 
 COPY . .
 
-# TODO: Update the path if you rename the intg-template folder
-CMD ["/opt/venv/bin/python", "-u", "intg-template/driver.py"]
+CMD ["/opt/venv/bin/python", "-u", "intg-daikin/driver.py"]

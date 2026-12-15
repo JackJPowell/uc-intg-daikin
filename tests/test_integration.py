@@ -8,13 +8,12 @@ import aiohttp
 import pytest
 from pydaikin.daikin_brp069 import DaikinBRP069
 from pydaikin.exceptions import DaikinCommandRejected
-from ucapi import IntegrationAPI, IntegrationSetupError, StatusCodes, climate, sensor, switch
+from ucapi import IntegrationSetupError, StatusCodes, climate, sensor, switch
 from ucapi_framework import BaseIntegrationDriver
-from ucapi_framework.entity import Entity
 
 from const import DeviceConfig
-from device import Device
 from entities import DaikinClimate, DaikinSelect, DaikinSensor, DaikinSwitch, create_entities
+from local import LocalDevice as Device
 from setup import DeviceSetupFlow
 
 CONFIG = DeviceConfig("aabbccddeeff", "Living room", "10.0.0.2")
@@ -36,19 +35,6 @@ VALUES = {
 }
 
 
-@pytest.fixture(autouse=True)
-def configure_entities(monkeypatch):
-    """Bind entities to a real local UC registry before coordinator events run."""
-    original = Entity.subscribe_to_device
-
-    def subscribe(entity, device):
-        entity._api = IntegrationAPI(asyncio.get_running_loop())
-        entity._api.configured_entities.add(entity)
-        original(entity, device)
-
-    monkeypatch.setattr(Entity, "subscribe_to_device", subscribe)
-
-
 @asynccontextmanager
 async def connected(values=None):
     async def factory(config, session):
@@ -63,7 +49,7 @@ async def connected(values=None):
         return client
 
     device = Device(CONFIG)
-    with patch("device.open_client", side_effect=factory):
+    with patch("local.open_client", side_effect=factory):
         assert await device.connect()
         try:
             yield device
@@ -213,7 +199,7 @@ def test_lifecycle_concurrency_cleanup_and_failed_startup():
             sessions.append(session)
             raise TimeoutError()
 
-        with patch("device.open_client", side_effect=fail):
+        with patch("local.open_client", side_effect=fail):
             assert not await dev.connect()
             await dev.disconnect()
         assert all(session.closed for session in sessions)

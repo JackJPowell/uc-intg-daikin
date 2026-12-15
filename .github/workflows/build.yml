@@ -13,4 +13,4 @@ jobs:
       actions: read
       packages: write
     with:
-      pyinstaller-args: '["--strip", "--collect-all", "pydaikin"]'
+      pyinstaller-args: '["--strip", "--collect-all", "pydaikin", "--collect-all", "daikin_onecta"]'

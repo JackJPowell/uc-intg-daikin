@@ -9,7 +9,7 @@ WORKDIR /app
 
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --no-dev --no-install-project
-RUN /opt/venv/bin/python -c "import ucapi, ucapi_framework, pydaikin"
+RUN /opt/venv/bin/python -c "import ucapi, ucapi_framework, pydaikin, daikin_onecta"
 RUN mkdir /config
 
 COPY . .

@@ -3,6 +3,8 @@
 Integration source files retain the MPL-2.0 license. The runtime dependency
 [pydaikin 2.24.1](https://github.com/fredrike/pydaikin) is GPL-3.0-or-later; its license
 is included in the installed distribution and must accompany bundled releases.
+[daikin-onecta 0.7.11](https://pypi.org/project/daikin-onecta/) is MIT-licensed; its
+serialization dependency mashumaro is Apache-2.0.
 
 To generate the dependency license overview, [pip-licenses](https://pypi.org/project/pip-licenses/) is used
 to extract the license information in JSON format. The output JSON is then transformed in a Markdown file with a

@@ -3,16 +3,15 @@
 import asyncio
 import logging
 import math
+from abc import abstractmethod
 from asyncio import AbstractEventLoop
 from typing import Any
 
 import aiohttp
-from pydaikin.daikin_base import Appliance
-from pydaikin.daikin_skyfi import DaikinSkyFi
-from pydaikin.factory import DaikinFactory
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, ExternalClientDevice
 
 from const import DeviceConfig
+from model import ControllerState, UnitDevice
 
 _LOG = logging.getLogger(__name__)
 
@@ -26,16 +25,8 @@ def number(value: Any) -> float | None:
         return None
 
 
-async def open_client(config: DeviceConfig, session: aiohttp.ClientSession) -> Appliance:
-    """Detect and initialize the controller with a caller-owned HTTP session."""
-    async with asyncio.timeout(60):
-        return await DaikinFactory(
-            config.address, session=session, password=config.password or None, key=config.key or None
-        )
-
-
 class Device(ExternalClientDevice):
-    """Wrap pydaikin; the framework owns recovery and this class owns polling."""
+    """Abstract lifecycle and command interface for both Daikin connection methods."""
 
     def __init__(
         self,
@@ -74,23 +65,48 @@ class Device(ExternalClientDevice):
         return self.name
 
     @property
-    def client(self) -> Appliance:
-        """Return the initialized client or reject commands during recovery."""
-        if self._client is None:
-            raise ConnectionError("Daikin controller is unavailable")
-        return self._client
+    @abstractmethod
+    def data(self) -> ControllerState:
+        """Return normalized state and supported controls."""
 
-    async def create_client(self) -> Appliance:
-        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
+    @property
+    def subscription_device(self) -> Device:
+        return self
+
+    @property
+    def entity_devices(self) -> list[UnitDevice]:
+        return [self]
+
+    @abstractmethod
+    async def open(self, session: aiohttp.ClientSession) -> Any:
+        """Open the selected transport and fetch its initial state."""
+
+    @abstractmethod
+    async def refresh(self) -> None:
+        """Fetch current transport state."""
+
+    @abstractmethod
+    async def send(self, action: str, *args: Any, **kwargs: Any) -> None:
+        """Execute a normalized command."""
+
+    async def create_client(self) -> Any:
+        self._session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=30),
+            headers={
+                "Authorization": aiohttp.encode_basic_auth(self.device_config.username, self.device_config.password)
+            }
+            if self.device_config.connection_method == "local" and self.device_config.username
+            else None,
+        )
         try:
-            return await open_client(self.device_config, self._session)
+            return await self.open(self._session)
         except BaseException:
             await self._session.close()
             self._session = None
             raise
 
     async def connect_client(self) -> None:
-        self._healthy = True  # DaikinFactory has already read initial state.
+        self._healthy = True
         self._poll_task = asyncio.create_task(self._poll())
         self.push_update()
 
@@ -103,7 +119,7 @@ class Device(ExternalClientDevice):
             await self._stop_worker(self._poll_task)
             self._poll_task = None
             async with self._io_lock:
-                await self.client.aclose()
+                await self.close_transport()
         finally:
             await self.cleanup_resources()
 
@@ -114,13 +130,13 @@ class Device(ExternalClientDevice):
 
     async def _refresh(self) -> None:
         async with asyncio.timeout(45):
-            await self.client.update_status()
+            await self.refresh()
         self.push_update()
 
     async def _poll(self) -> None:
         try:
             while True:
-                await asyncio.sleep(self.device_config.poll_interval)
+                await asyncio.sleep(self.poll_interval)
                 async with self._io_lock:
                     await self._refresh()
         except asyncio.CancelledError:
@@ -129,83 +145,41 @@ class Device(ExternalClientDevice):
             _LOG.warning("[%s] Poll failed; framework will reconnect", self.log_id, exc_info=True)
             self._healthy = False
 
+    @property
+    def poll_interval(self) -> float:
+        return self.device_config.poll_interval
+
+    async def close_transport(self) -> None:
+        """Override when the library owns resources besides the shared session."""
+
     async def execute(self, action: str, *args: Any, **kwargs: Any) -> None:
-        """Serialize all read/modify/write operations, then publish confirmed state."""
+        """Serialize reads and writes, then publish confirmed or acknowledged state."""
         async with self._io_lock:
             if not self.is_connected:
                 raise ConnectionError("Daikin controller is unavailable")
             try:
-                async with asyncio.timeout(45):
-                    match action:
-                        case "power":
-                            settings = (
-                                {"mode": "off"}
-                                if not args[0]
-                                else ({"pow": "1"} if isinstance(self.client, DaikinSkyFi) else {})
-                            )
-                            await self.client.set(settings)
-                        case "preset":
-                            await self._set_preset(args[0])
-                        case "zone_temperature":
-                            await self._set_zone_temperature(args[0], args[1])
-                        case _:
-                            await getattr(self.client, action)(*args, **kwargs)
-                    await self._refresh()
+                async with asyncio.timeout(60):
+                    await self.send(action, *args, **kwargs)
+                    await self.after_command()
             except aiohttp.ClientError, OSError, TimeoutError:
                 self._healthy = False
                 raise
 
-    def represented(self, key: str) -> str:
-        return str(self.client.represent(key)[1])
+    async def after_command(self) -> None:
+        await self._refresh()
 
-    @property
-    def mode(self) -> str:
-        mode = self.represented("mode")
-        return "auto" if mode.startswith("auto") else mode
 
-    @property
-    def preset(self) -> str:
-        if self.client.support_away_mode and self.represented("en_hol") == "on":
-            return "Away"
-        advanced = self.represented("adv") if self.client.support_advanced_modes else ""
-        return "Boost" if "powerful" in advanced else "Eco" if "econo" in advanced else "None"
+def create_device(
+    device_config: DeviceConfig,
+    loop: AbstractEventLoop | None = None,
+    config_manager: BaseConfigManager | None = None,
+    driver: BaseIntegrationDriver | None = None,
+) -> Device:
+    """Select the implementation solely from the persisted connection method."""
+    from const import ConnectionMethod
+    from local import LocalDevice
+    from onecta import CloudDevice
 
-    async def _set_preset(self, preset: str) -> None:
-        # Clear previous presets; streamer is independent of boost/economy.
-        if self.client.support_away_mode:
-            await self.client.set_holiday("on" if preset == "Away" else "off")
-        if self.client.support_advanced_modes:
-            for label, mode in (("Boost", "powerful"), ("Eco", "econo")):
-                if mode in self.represented("adv") and preset != label:
-                    await self.client.set_advanced_mode(mode, "off")
-            if preset in ("Boost", "Eco"):
-                await self.client.set_advanced_mode("powerful" if preset == "Boost" else "econo", "on")
-
-    @property
-    def zones(self) -> list:
-        return list(self.client.zones or [])
-
-    @property
-    def supports_zone_temperature(self) -> bool:
-        zones = self.zones
-        return bool(zones) and all(
-            key in (self.client.values or {}) and len(self.client.represent(key)[1] or []) >= len(zones)
-            for key in ("lztemp_h", "lztemp_c")
-        )
-
-    def zone_temperature(self, zone: int) -> float | None:
-        key = {"hot": "lztemp_h", "cool": "lztemp_c"}.get(self.mode)
-        if key is None or not self.supports_zone_temperature:
-            return None
-        return number(self.client.represent(key)[1][zone])
-
-    async def _set_zone_temperature(self, zone: int, temperature: Any) -> None:
-        target = number(self.client.target_temperature)
-        value = number(temperature)
-        key = {"hot": "lztemp_h", "cool": "lztemp_c"}.get(self.mode)
-        if not self.supports_zone_temperature or key is None or target is None or value is None:
-            raise ValueError("Zone temperature requires heat or cool mode and a system target")
-        rounded = round(value)
-        if not target - 2 <= rounded <= target + 2:
-            raise ValueError("Zone temperature must be within 2 °C of the system target")
-        await self.client.set_zone(zone, key, str(rounded))
+    method = ConnectionMethod(device_config.connection_method)
+    implementation = LocalDevice if method == ConnectionMethod.LOCAL else CloudDevice
+    return implementation(device_config, loop, config_manager, driver)

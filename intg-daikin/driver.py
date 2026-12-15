@@ -1,11 +1,12 @@
 """Daikin integration entry point for Unfolded Circle Remote Two/3."""
 
 import asyncio
+from typing import cast
 
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
 from const import DeviceConfig
-from device import Device
+from device import Device, create_device
 from discover import DeviceDiscovery
 from entities import create_entities
 from setup import DeviceSetupFlow
@@ -16,7 +17,7 @@ async def main() -> None:
     BaseIntegrationDriver.configure_logging()
 
     driver: BaseIntegrationDriver[Device, DeviceConfig] = BaseIntegrationDriver(
-        device_class=Device,
+        device_class=cast(type[Device], create_device),
         entity_classes=[create_entities],
         require_connection_before_registry=True,
         driver_id="daikin",

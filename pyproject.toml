@@ -1,7 +1,7 @@
 [project]
 name = "uc-intg-daikin"
 version = "0.1.0"
-description = "Daikin local controller integration for Unfolded Circle"
+description = "Daikin local and OneCTA cloud integration for Unfolded Circle"
 readme = "README.md"
 requires-python = ">=3.14"
 license = "MPL-2.0"
@@ -16,9 +16,10 @@ urls.Repository = "https://github.com/JackJPowell/uc-intg-daikin"
 dependencies = [
     # Core dependencies
     "ucapi==0.8.0",
-    "ucapi-framework==1.12.5",
+    "ucapi-framework==1.13.0-beta.4",
     "pyee>=9.0",
     "pydaikin==2.24.1",
+    "daikin-onecta==0.7.11",
 ]
 
 [dependency-groups]
@@ -42,7 +43,7 @@ line-length = 120
 select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["const", "device", "discover", "driver", "entities", "setup"]
+known-first-party = ["const", "device", "discover", "driver", "entities", "model", "local", "oauth", "onecta", "setup"]
 
 [tool.ty.environment]
 python-version = "3.14"

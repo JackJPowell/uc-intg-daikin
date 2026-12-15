@@ -1,13 +1,13 @@
 {
   "driver_id": "daikin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "min_core_api": "0.20.0",
   "name": {
     "en": "Daikin"
   },
   "icon": "uc:climate",
   "description": {
-    "en": "Local Daikin air conditioner and AirBase zone control"
+    "en": "Control Daikin locally or through the OneCTA cloud"
   },
   "developer": {
     "name": "Jack Powell",
@@ -22,17 +22,17 @@
       {
         "id": "info",
         "label": {
-          "en": "Local controller setup"
+          "en": "Choose your connection"
         },
         "field": {
           "label": {
             "value": {
-              "en": "Discover a Daikin controller or enter its local IP address. Have the API key or SKYFi password ready if your controller requires one."
+              "en": "Choose Local API for a connection over your home network, or OneCTA for a cloud-based connection. Local connections may require a username/password or API key. OneCTA uses Daikin browser sign-in."
             }
           }
         }
       }
     ]
   },
-  "release_date": "2026-12-11"
+  "release_date": "2026-12-14"
 }

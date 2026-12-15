@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y npm && npm install -g nodemon
 
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --no-install-project
-RUN /opt/venv/bin/python -c "import ucapi, ucapi_framework, pydaikin"
+RUN /opt/venv/bin/python -c "import ucapi, ucapi_framework, pydaikin, daikin_onecta"
 
 COPY . .
 

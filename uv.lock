@@ -228,6 +228,19 @@ wheels = [
 ]
 
 [[package]]
+name = "daikin-onecta"
+version = "0.7.11"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "mashumaro" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e4/56/d330358cb6f774bfdb5db37cfc8a0e5ca2c8c67aff5143bb07ac1a277626/daikin_onecta-0.7.11.tar.gz", hash = "sha256:cd6d5836681f99235f47a9ed0208d3e04babb30c770ea1fdf7fd90e59c6f34e1", size = 40660, upload-time = "2026-12-05T18:54:39.13Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6c/9b/15a75ec80d060148c1cc4fd472fe9a928edcdb2a5048b88c0f045405f9ed/daikin_onecta-0.7.11-py3-none-any.whl", hash = "sha256:898fa0cfd43839df0a320d8e2c612fd7e14ea3e6d2df42bd65fe9db7140c6428", size = 25478, upload-time = "2026-12-05T18:54:38.14Z" },
+]
+
+[[package]]
 name = "frozenlist"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -305,6 +318,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/10/2f/97589876ea967487978071c9042518d28b958d87b17dceb7cdc1d881f963/macholib-1.16.4.tar.gz", hash = "sha256:f408c93ab2e995cd2c46e34fe328b130404be143469e41bc366c807448979362", size = 59427, upload-time = "2025-11-22T08:28:38.373Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c7/d1/a9f36f8ecdf0fb7c9b1e78c8d7af12b8c8754e74851ac7b94a8305540fc7/macholib-1.16.4-py2.py3-none-any.whl", hash = "sha256:da1a3fa8266e30f0ce7e97c6a54eefaae8edd1e5f86f3eb8b95457cae90265ea", size = 38117, upload-time = "2025-11-22T08:28:36.939Z" },
+]
+
+[[package]]
+name = "mashumaro"
+version = "3.23"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/09/18/6383ce957a0551d8704936ffef1ecf0b0c620543999a44f9adf6c5f30888/mashumaro-3.23.tar.gz", hash = "sha256:ed69d5bc548c76efbb5286cc0e541a6b8796e621385f986e25b750364011abf5", size = 141901, upload-time = "2026-09-30T20:21:40.905Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4e/eb/2c5e2b0df54c9c979d45bfa4820687ab24797fe1ad42d4fdfc0c8ece59f1/mashumaro-3.23-py3-none-any.whl", hash = "sha256:a671279ce93119d41c54adcd767753ae68adb32b9473de2f9d5d1720d2376231", size = 78621, upload-time = "2026-09-30T20:21:39.403Z" },
 ]
 
 [[package]]
@@ -764,6 +789,7 @@ name = "uc-intg-daikin"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "daikin-onecta" },
     { name = "pydaikin" },
     { name = "pyee" },
     { name = "ucapi" },
@@ -796,10 +822,11 @@ typing = [
 
 [package.metadata]
 requires-dist = [
+    { name = "daikin-onecta", specifier = "==0.7.11" },
     { name = "pydaikin", specifier = "==2.24.1" },
     { name = "pyee", specifier = ">=9.0" },
     { name = "ucapi", specifier = "==0.8.0" },
-    { name = "ucapi-framework", specifier = "==1.12.5" },
+    { name = "ucapi-framework", specifier = "==1.13.0b4" },
 ]
 
 [package.metadata.requires-dev]
@@ -839,16 +866,16 @@ wheels = [
 
 [[package]]
 name = "ucapi-framework"
-version = "1.12.5"
+version = "1.13.0b4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
     { name = "pyee" },
     { name = "ucapi" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f8/56/351e30eabe76ea2073f3c822c1652822eccbf20cf4b8287987b6d19e4eed/ucapi_framework-1.12.5.tar.gz", hash = "sha256:1b088b19455ed51de4dd9329e0ebd61efa0446c7ebf56502f78cd244f33d4562", size = 205553, upload-time = "2026-12-10T19:33:01.259Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/75/a5909e357f8004d946aeb7209ceb79ed1cb2f5fca60d677d5799aee45679/ucapi_framework-1.13.0b4.tar.gz", hash = "sha256:cf802c8228211fe0f1bbe408a207402ebbfc93baf35756ac1c2b867f27924643", size = 225317, upload-time = "2026-12-14T23:09:12.667Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/8e/bc8b94db71fb4d7a3641c2dde7e81187496371b90e0f4602b523f45d5cbe/ucapi_framework-1.12.5-py3-none-any.whl", hash = "sha256:f31436df0eaf4b937fefe811a968a87371100611828aa9b61d64bea2d5cb33f6", size = 116543, upload-time = "2026-12-10T19:32:59.981Z" },
+    { url = "https://files.pythonhosted.org/packages/36/03/d7102cb7efba0737e266a17b2de5998c49e1ed6dc61c9dac23a32a70ee0d/ucapi_framework-1.13.0b4-py3-none-any.whl", hash = "sha256:46fd5fdd103a77d90014fe4ec8b5d62dd43d55805aab5609af0b029efb880d2c", size = 127612, upload-time = "2026-12-14T23:09:11.076Z" },
 ]
 
 [[package]]

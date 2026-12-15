@@ -3,25 +3,24 @@
 import logging
 import os
 import time
+from dataclasses import replace
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode
 
 import aiohttp
 from aiohttp.web_exceptions import HTTPForbidden, HTTPUnauthorized
 from daikin_onecta import (
-    OnectaAuthenticationError,
     OnectaClient,
     OnectaRateLimitError,
-    OnectaRequestError,
     get_account_id,
 )
 from pydaikin.exceptions import DaikinException, DaikinUnsupportedError
 from ucapi import IntegrationSetupError, RequestUserInput, SetupError, UserDataResponse
-from ucapi_framework import BaseSetupFlow
+from ucapi_framework import BaseSetupFlow, OAuthCallbackError, OAuthCallbackResult, OAuthCallbackSession
 
 from const import ConnectionMethod, DeviceConfig
 from local import open_client
-from oauth import DEFAULT_REDIRECT, Authorization, TokenManager
+from oauth import AUTHORIZE_URL, SCOPES, exchange_code
 
 _LOG = logging.getLogger(__name__)
 
@@ -49,21 +48,12 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
-        self._authorization: Authorization | None = None
         self._cloud_config: DeviceConfig | None = None
         self._cloud_retry_until = 0.0
 
-    async def handle_driver_setup(self, msg):
-        # The framework's default dispatcher logs the entire UserDataResponse
-        # at DEBUG. Route it directly so credentials and callback codes stay private.
-        if isinstance(msg, UserDataResponse):
-            return await self._handle_user_data_response(msg)
-        self._authorization = None
-        self._cloud_config = None
-        return await super().handle_driver_setup(msg)
-
-    async def get_pre_discovery_screen(self) -> RequestUserInput:
-        self._authorization = None
+    async def get_pre_discovery_screen(self) -> RequestUserInput | None:
+        if self.selected_config_entry:
+            return None
         self._cloud_config = None
         return RequestUserInput(
             {"en": "How would you like to connect to Daikin?"},
@@ -100,14 +90,24 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
         )
 
     async def handle_pre_discovery_response(self, msg: UserDataResponse):
-        method = msg.input_values.get("connection_method")
+        method = self._pre_discovery_data.get("connection_method")
         if method not in (ConnectionMethod.LOCAL, ConnectionMethod.ONECTA):
             return await self.get_pre_discovery_screen()
-        self._pre_discovery_data = {"connection_method": method}
         if method == ConnectionMethod.ONECTA:
-            # Cloud discovery uses the authenticated account, never local UDP.
-            return await self._handle_manual_entry()
+            if "connection_method" in msg.input_values:
+                return self._cloud_credentials_form()
+            client_id, secret = self._client_credentials()
+            if not client_id or not secret:
+                return self._cloud_credentials_form(
+                    "Enter the Client ID and Client Secret for your Daikin application."
+                )
         return None
+
+    def _client_credentials(self) -> tuple[str, str]:
+        return (
+            str(self._pre_discovery_data.get("client_id") or os.getenv("DAIKIN_ONECTA_CLIENT_ID", "")).strip(),
+            str(self._pre_discovery_data.get("client_secret") or os.getenv("DAIKIN_ONECTA_CLIENT_SECRET", "")).strip(),
+        )
 
     def _cloud_credentials_form(self, error: str = "") -> RequestUserInput:
         return RequestUserInput(
@@ -121,7 +121,8 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                             "value": {
                                 "en": error
                                 or "Create an application at https://developer.cloud.daikineurope.com using the same login as "
-                                "your OneCTA app. Register the return address below. Daikin requires a Client ID and Client Secret; "
+                                "your OneCTA app. Register https://connect.unfurled.link/oauth/callback as the return address. "
+                                "Daikin requires a Client ID and Client Secret; "
                                 "a cloud API key cannot be used. You will sign in on Daikin's website next."
                             }
                         }
@@ -138,42 +139,92 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                     "field": {"text": {"value": os.getenv("DAIKIN_ONECTA_CLIENT_ID", "")}},
                 },
                 {"id": "client_secret", "label": {"en": "OAuth Client Secret"}, "field": {"password": {"value": ""}}},
-                {
-                    "id": "redirect_uri",
-                    "label": {"en": "Registered return address (Redirect URI)"},
-                    "field": {"text": {"value": os.getenv("DAIKIN_ONECTA_REDIRECT_URI", DEFAULT_REDIRECT)}},
-                },
             ],
         )
 
-    def _authorization_form(self, error: str = "") -> RequestUserInput:
-        assert self._authorization is not None
-        return RequestUserInput(
-            {"en": "Authorize OneCTA cloud access"},
-            [
+    async def requires_oauth(self) -> bool:
+        return self._pre_discovery_data.get("connection_method") == ConnectionMethod.ONECTA
+
+    async def prepare_oauth(self, selected_config: DeviceConfig | None) -> None:
+        if time.time() < self._cloud_retry_until:
+            raise OAuthCallbackError("Daikin is limiting requests. Wait before restarting sign-in.")
+        if self.oauth_reauthorization:
+            if selected_config is None or selected_config.connection_method != ConnectionMethod.ONECTA:
+                raise OAuthCallbackError("Select a OneCTA account to update authorization.")
+            self._cloud_config = replace(selected_config, token={})
+        else:
+            client_id, secret = self._client_credentials()
+            self._cloud_config = DeviceConfig(
+                "",
+                str(self._pre_discovery_data.get("name") or "Daikin OneCTA"),
+                "",
+                poll_interval=900,
+                connection_method=ConnectionMethod.ONECTA,
+                client_id=client_id,
+                client_secret=secret,
+            )
+
+    async def continue_after_oauth(self, oauth_data: DeviceConfig) -> DeviceConfig | None:
+        # New accounts use framework finalization. Reauthorization uses the save
+        # hook below because the existing client must restart after the commit.
+        return None if self.oauth_reauthorization else oauth_data
+
+    async def discover_devices(self):
+        selected = self.selected_config_entry
+        if selected and selected.connection_method == ConnectionMethod.ONECTA:
+            return []
+        return await super().discover_devices()
+
+    async def get_oauth_authorization_url(self, session: OAuthCallbackSession) -> str:
+        assert self._cloud_config is not None
+        self._cloud_config.redirect_uri = session.redirect_uri
+        return (
+            AUTHORIZE_URL
+            + "?"
+            + urlencode(
                 {
-                    "id": "info",
-                    "label": {"en": "Open this link and sign in with Daikin"},
-                    "field": {
-                        "label": {
-                            "value": {
-                                "en": (error + " " if error else "")
-                                + self._authorization.url
-                                + "\n\nGrant access, then copy the entire "
-                                "return URL from your browser's address bar and paste it below, including code and state. "
-                                "The return page may say it cannot connect; the URL still completes sign-in here. "
-                                "Use the browser configurator for this step."
-                            }
-                        }
-                    },
-                },
-                {
-                    "id": "response_url",
-                    "label": {"en": "Complete return URL after Daikin sign-in"},
-                    "field": {"password": {"value": ""}},
-                },
-            ],
+                    "response_type": "code",
+                    "client_id": self._cloud_config.client_id,
+                    "redirect_uri": session.redirect_uri,
+                    "scope": SCOPES,
+                    "state": session.state,
+                }
+            )
         )
+
+    async def handle_oauth_response(self, result: OAuthCallbackResult) -> DeviceConfig:
+        assert self._cloud_config is not None and result.code is not None
+        config = replace(self._cloud_config)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+                config.token = await exchange_code(config, session, result.code)
+
+                async def access_token() -> str:
+                    return config.token["access_token"]
+
+                client = OnectaClient(session, access_token)
+                gateways = await client.get_gateway_devices()
+                if not any(g.management_points_by_type("climateControl") for g in gateways):
+                    raise ValueError("No OneCTA climate units were found")
+                config.identifier = "onecta_" + get_account_id(config.token["access_token"])
+                selected = self.selected_config_entry
+                if selected and config.identifier != selected.identifier:
+                    raise ValueError("Sign in with the configured OneCTA account")
+            return config
+        except OnectaRateLimitError as error:
+            self._cloud_retry_until = time.time() + max(60, error.retry_after or 900)
+            raise
+
+    async def save_oauth_configuration(self, oauth_data: DeviceConfig) -> None:
+        result = await self.driver.reconfigure_devices(
+            [oauth_data.identifier],
+            commit=lambda: self.config.commit_updates([oauth_data]),
+            restart=True,
+        )
+        if result.failed:
+            # Authorization is saved. A runtime failure must not trigger another
+            # provider exchange or claim the credential commit failed.
+            _LOG.warning("OneCTA authorization saved, but runtime application or reconnection failed")
 
     def get_manual_entry_form(self) -> RequestUserInput:
         selected = self.selected_config_entry
@@ -183,7 +234,21 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
             else self._pre_discovery_data.get("connection_method", ConnectionMethod.LOCAL)
         )
         if method == ConnectionMethod.ONECTA:
-            return self._cloud_credentials_form()
+            return RequestUserInput(
+                {"en": "Daikin OneCTA account"},
+                [
+                    {
+                        "id": "name",
+                        "label": {"en": "Account name"},
+                        "field": {"text": {"value": selected.name if selected else "Daikin OneCTA"}},
+                    },
+                    {
+                        "id": "info",
+                        "label": {"en": "Sign-in"},
+                        "field": {"label": {"value": {"en": "Use Update OAuth authorization to sign in again."}}},
+                    },
+                ],
+            )
         form = RequestUserInput(
             {"en": "Daikin local controller"},
             [
@@ -215,10 +280,10 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
             if selected
             else self._pre_discovery_data.get("connection_method", ConnectionMethod.LOCAL)
         )
-        if method == ConnectionMethod.ONECTA or self._cloud_config is not None:
-            return await self._query_cloud(input_values)
+        if selected and method == ConnectionMethod.ONECTA:
+            return replace(selected, name=str(input_values.get("name") or selected.name))
         if method != ConnectionMethod.LOCAL:
-            return await self.get_pre_discovery_screen()
+            return SetupError(IntegrationSetupError.NOT_FOUND)
         address = str(input_values.get("address", "")).strip()
         if not address or "://" in address or "/" in address:
             return self.get_manual_entry_form()
@@ -276,104 +341,3 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
         except DaikinException, aiohttp.ClientError, OSError:
             _LOG.warning("Unable to initialize controller at %s", address)
             return SetupError(IntegrationSetupError.CONNECTION_REFUSED)
-
-    async def _query_cloud(self, values: dict[str, Any]) -> DeviceConfig | SetupError | RequestUserInput:
-        if time.time() < self._cloud_retry_until:
-            return self._cloud_retry_form()
-        if self._authorization is None and not (self._cloud_config and self._cloud_config.token):
-            selected = self.selected_config_entry
-            client_id = str(
-                values.get("client_id")
-                or (selected.client_id if selected else "")
-                or os.getenv("DAIKIN_ONECTA_CLIENT_ID", "")
-            ).strip()
-            secret = str(
-                values.get("client_secret")
-                or (selected.client_secret if selected else "")
-                or os.getenv("DAIKIN_ONECTA_CLIENT_SECRET", "")
-            ).strip()
-            redirect_uri = str(
-                values.get("redirect_uri") or os.getenv("DAIKIN_ONECTA_REDIRECT_URI", DEFAULT_REDIRECT)
-            ).strip()
-            uri = urlsplit(redirect_uri)
-            if (
-                not client_id
-                or not secret
-                or uri.scheme not in ("http", "https")
-                or not uri.netloc
-                or uri.query
-                or uri.fragment
-            ):
-                return self._cloud_credentials_form("Enter the Client ID, Client Secret and registered return address.")
-            self._cloud_config = DeviceConfig(
-                "",
-                str(values.get("name") or "Daikin OneCTA"),
-                "",
-                poll_interval=900,
-                connection_method=ConnectionMethod.ONECTA,
-                client_id=client_id,
-                client_secret=secret,
-                redirect_uri=redirect_uri,
-            )
-            self._authorization = Authorization(client_id, redirect_uri)
-            return self._authorization_form()
-        assert self._cloud_config is not None
-        config = self._cloud_config
-        try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-                tokens = TokenManager(config, session)
-                if not config.token:
-                    assert self._authorization is not None
-                    try:
-                        code = self._authorization.code(str(values.get("response_url", "")))
-                    except ValueError as error:
-                        self._authorization = Authorization(config.client_id, config.redirect_uri)
-                        return self._authorization_form(str(error))
-                    await tokens.exchange(code)
-                client = OnectaClient(session, tokens.access_token)
-                gateways = await client.get_gateway_devices()
-                if not any(gateway.management_points_by_type("climateControl") for gateway in gateways):
-                    self._authorization = None
-                    self._cloud_config = None
-                    return self._cloud_credentials_form(
-                        "No climate units were found. Use the same account as the OneCTA app."
-                    )
-                config.identifier = "onecta_" + get_account_id(config.token["access_token"])
-            self._authorization = None
-            self._cloud_config = None
-            return config
-        except OnectaAuthenticationError:
-            self._authorization = None
-            self._cloud_config = None
-            return self._cloud_credentials_form(
-                "Daikin authorization failed. Check your application credentials and sign in again."
-            )
-        except OnectaRateLimitError as error:
-            self._cloud_retry_until = time.time() + max(60, error.retry_after or 900)
-            return self._cloud_retry_form()
-        except OnectaRequestError, aiohttp.ClientError, TimeoutError:
-            return self._cloud_retry_form()
-        except ValueError:
-            self._authorization = None
-            self._cloud_config = None
-            return self._cloud_credentials_form(
-                "Daikin did not return usable authorization details. Please sign in again."
-            )
-
-    def _cloud_retry_form(self) -> RequestUserInput:
-        return RequestUserInput(
-            {"en": "OneCTA cloud is temporarily unavailable"},
-            [
-                {
-                    "id": "retry",
-                    "label": {"en": "Try again"},
-                    "field": {
-                        "label": {
-                            "value": {
-                                "en": "Daikin could not be reached or is limiting requests. Wait before continuing to try again."
-                            }
-                        }
-                    },
-                },
-            ],
-        )

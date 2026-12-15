@@ -9,10 +9,12 @@ from typing import Any
 import aiohttp
 from daikin_onecta import OnectaAuthenticationError, OnectaClient, OnectaRateLimitError
 from daikin_onecta.models import ClimateControl, GatewayDevice, ManagementPoint
+from ucapi_framework import OAuthReauthorizationRequired, OAuthTokenManager
 
+from const import DeviceConfig
 from device import Device, number
 from model import ControllerState, UnitDevice
-from oauth import TokenManager
+from oauth import refresh_token
 
 _LOG = logging.getLogger(__name__)
 CLOUD_MODES = {"heating": "hot", "cooling": "cool", "auto": "auto", "dry": "dry", "fanOnly": "fan", "off": "off"}
@@ -27,6 +29,38 @@ class CloudDevice(Device):
         self.gateways: list[GatewayDevice] = []
         self._retry_until = 0.0
         self._read_after = 0.0
+        self._authorization_failed = False
+        self._tokens: OAuthTokenManager | None = None
+
+    def _persist_token(self, token: dict) -> bool:
+        manager = self._config_manager
+        if manager is None:
+            return False
+        selected = next((c for c in manager.snapshot() if c.identifier == self.identifier), None)
+        if selected is None or not manager.commit_updates([replace(selected, token=token)]):
+            return False
+        self._device_config = manager.get(self.identifier)
+        return True
+
+    async def cleanup_resources(self) -> None:
+        # close() drains shielded refresh/save work before its HTTP session closes.
+        # Keep the manager if saving failed: reconnect must flush the rotated
+        # credentials before creating another manager or making a provider call.
+        try:
+            if self._tokens is not None:
+                await self._tokens.close()
+                await self._tokens.flush()
+        finally:
+            await super().cleanup_resources()
+
+    async def prepare_for_reconfiguration(self) -> None:
+        await super().prepare_for_reconfiguration()
+        if self._tokens is not None:
+            await self._tokens.flush()
+
+    async def apply_configuration(self, device_config: DeviceConfig) -> None:
+        await super().apply_configuration(device_config)
+        self._tokens = None
         self._authorization_failed = False
 
     @property
@@ -52,14 +86,20 @@ class CloudDevice(Device):
             raise ConnectionError("OneCTA authorization expired. Sign in again in integration setup.")
         if time.time() < self._retry_until:
             raise ConnectionError("OneCTA requests are temporarily rate limited")
-        tokens = TokenManager(self.device_config, session, lambda token: self.update_config(token=token))
-        client = OnectaClient(session, tokens.access_token)
+        if self._tokens is not None:
+            await self._tokens.flush()
+        self._tokens = OAuthTokenManager(
+            initial_token=self.device_config.token or None,
+            refresh=lambda current: refresh_token(self.device_config, session, current),
+            persist=self._persist_token,
+        )
+        client = OnectaClient(session, self._tokens.access_token)
         try:
             self.gateways = await client.get_gateway_devices()
         except OnectaRateLimitError as error:
             self._limit(error)
             raise
-        except OnectaAuthenticationError:
+        except OnectaAuthenticationError, OAuthReauthorizationRequired:
             self._authorization_failed = True
             raise
         if not any(g.management_points_by_type("climateControl") for g in self.gateways):
@@ -91,7 +131,7 @@ class CloudDevice(Device):
                     await self._refresh()
         except asyncio.CancelledError:
             raise
-        except OnectaAuthenticationError:
+        except OnectaAuthenticationError, OAuthReauthorizationRequired:
             self._authorization_failed = True
             _LOG.warning("[%s] OneCTA authorization expired; sign in again in integration setup", self.log_id)
             self._healthy = False
@@ -119,7 +159,7 @@ class CloudDevice(Device):
         except OnectaRateLimitError as error:
             self._limit(error)
             raise
-        except OnectaAuthenticationError:
+        except OnectaAuthenticationError, OAuthReauthorizationRequired:
             self._authorization_failed = True
             self._healthy = False
             self.push_update()

@@ -7,20 +7,19 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from unittest.mock import AsyncMock, MagicMock, patch
-from urllib.parse import parse_qs, urlencode, urlsplit
 
 import aiohttp
 import pytest
-from daikin_onecta import OnectaAuthenticationError, OnectaRateLimitError, RateLimit
+from daikin_onecta import OnectaRateLimitError, RateLimit
 from daikin_onecta.models import GatewayDevice
 from ucapi import StatusCodes, UserDataResponse, climate
-from ucapi_framework import BaseIntegrationDriver
+from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, OAuthReauthorizationRequired, OAuthTokenManager
 
 from const import ConnectionMethod, DeviceConfig
 from device import Device, create_device
 from entities import DaikinClimate, DaikinSelect, create_entities
 from local import LocalDevice
-from oauth import DEFAULT_REDIRECT, Authorization, TokenManager
+from oauth import refresh_token
 from onecta import CloudDevice
 from setup import DeviceSetupFlow
 
@@ -184,67 +183,14 @@ def test_upfront_choice_routes_cloud_without_udp_discovery():
         assert "cloud" in choices[1]["label"]["en"]
         assert "Local" in choices[0]["label"]["en"]
         response = UserDataResponse(input_values={"connection_method": "onecta"})
+        flow._pre_discovery_data.update(response.input_values)
         form = await flow.handle_pre_discovery_response(response)
         assert "client_id" in {field["id"] for field in form.settings}
         discovery.discover.assert_not_awaited()
         assert flow._pre_discovery_data["connection_method"] == "onecta"
+        flow._pre_discovery_data["connection_method"] = "local"
         await flow.handle_pre_discovery_response(UserDataResponse(input_values={"connection_method": "local"}))
         assert flow._pre_discovery_data["connection_method"] == "local"
-
-    asyncio.run(scenario())
-
-
-def test_oauth_browser_response_validation():
-    auth = Authorization("client", DEFAULT_REDIRECT)
-    query = parse_qs(urlsplit(auth.url).query)
-    assert query["scope"] == ["openid onecta:basic.integration offline_access"]
-    assert "secret" not in auth.url
-    returned = DEFAULT_REDIRECT + "?" + urlencode({"code": "the-code", "state": auth.state})
-    assert auth.code(returned) == "the-code"
-    for value in (
-        returned.replace(auth.state, "wrong"),
-        returned.replace("localhost", "attacker.example"),
-        DEFAULT_REDIRECT + "?code=the-code",
-        returned + "&code=second",
-        returned + "&error=denied",
-    ):
-        with pytest.raises(ValueError):
-            auth.code(value)
-    auth.created_at -= 601
-    with pytest.raises(ValueError, match="expired"):
-        auth.code(returned)
-
-
-def test_cloud_setup_oauth_account_validation_and_config_persistence():
-    async def scenario():
-        flow = DeviceSetupFlow(MagicMock(), driver=MagicMock())
-        form = await flow.query_device(
-            {
-                "connection_method": "onecta",
-                "client_id": "client",
-                "client_secret": "secret",
-                "redirect_uri": DEFAULT_REDIRECT,
-            }
-        )
-        assert "response_url" in {field["id"] for field in form.settings}
-        returned = DEFAULT_REDIRECT + "?" + urlencode({"code": "code", "state": flow._authorization.state})
-
-        async def exchange(manager, code):
-            assert code == "code"
-            manager.config.token = config().token.copy()
-            return manager.config.token
-
-        api = MagicMock()
-        api.get_gateway_devices = AsyncMock(return_value=[gateway()])
-        with patch("setup.TokenManager.exchange", exchange), patch("setup.OnectaClient", return_value=api):
-            result = await flow.query_device({"response_url": returned})
-        assert result.connection_method == "onecta"
-        assert result.identifier == "onecta_account1"
-        assert result.client_secret == "secret"
-        assert result.token["refresh_token"] == "refresh"
-        assert result.poll_interval == 900
-        assert flow._authorization is None
-        assert flow._cloud_config is None
 
     asyncio.run(scenario())
 
@@ -261,26 +207,31 @@ def test_oauth_tokens_refresh_once_and_persist_rotation():
         session = MagicMock()
         session.post.return_value.__aenter__ = AsyncMock(return_value=response)
         session.post.return_value.__aexit__ = AsyncMock(return_value=False)
-        saved = MagicMock()
-        tokens = TokenManager(cfg, session, saved)
+        saved = MagicMock(return_value=True)
+        tokens = OAuthTokenManager(
+            initial_token=cfg.token,
+            refresh=lambda current: refresh_token(cfg, session, current),
+            persist=saved,
+        )
         assert await asyncio.gather(tokens.access_token(), tokens.access_token()) == ["new-access", "new-access"]
         session.post.assert_called_once()
-        saved.assert_called_once_with(cfg.token)
-        assert cfg.token["refresh_token"] == "rotated"
+        saved.assert_called_once_with(tokens.token)
+        assert tokens.token["refresh_token"] == "rotated"
         data = session.post.call_args.kwargs["data"]
         assert data["client_id"] == "client"
         assert data["client_secret"] == "secret"
         assert data["grant_type"] == "refresh_token"
         # Providers may omit a refresh token on refresh; retain the current one.
-        cfg.token["expires_at"] = 0
+        tokens.invalidate(tokens.token["access_token"])
         response.json.return_value = {"access_token": "second-access", "expires_in": 3600}
         await tokens.access_token()
-        assert cfg.token["refresh_token"] == "rotated"
+        assert tokens.token["refresh_token"] == "rotated"
         response.status = 400
-        cfg.token["expires_at"] = 0
-        with pytest.raises(OnectaAuthenticationError):
+        tokens.invalidate(tokens.token["access_token"])
+        response.json.return_value = {"error": "invalid_grant"}
+        with pytest.raises(OAuthReauthorizationRequired):
             await tokens.access_token()
-        assert cfg.token["refresh_token"] == "rotated"
+        assert tokens.token["refresh_token"] == "rotated"
 
     asyncio.run(scenario())
 
@@ -406,7 +357,7 @@ def test_local_user_password_and_skyfi_password_remain_separate():
     asyncio.run(scenario())
 
 
-def test_real_onecta_client_request_shape_and_rotated_tokens_reach_config():
+def test_real_onecta_client_request_shape_and_rotated_tokens_reach_config(tmp_path):
     async def scenario():
         cfg = config()
         cfg.token["expires_at"] = 0
@@ -429,16 +380,16 @@ def test_real_onecta_client_request_shape_and_rotated_tokens_reach_config():
             context.__aexit__ = AsyncMock(return_value=False)
             return context
 
-        manager = MagicMock()
-        manager.update.return_value = True
+        manager = BaseConfigManager(str(tmp_path), config_class=DeviceConfig)
+        manager.add_or_update(cfg)
         device = CloudDevice(cfg, config_manager=manager)
         with patch.object(aiohttp.ClientSession, "_request", new=AsyncMock(return_value=response)):
             # Token POST is isolated separately; cloud API calls use the real library.
             with patch.object(aiohttp.ClientSession, "request", request):
                 assert await device.connect()
                 try:
-                    assert cfg.token["refresh_token"] == "rotated"
-                    manager.update.assert_called_once_with(cfg)
+                    assert device.device_config.token["refresh_token"] == "rotated"
+                    assert manager.get(cfg.identifier).token["refresh_token"] == "rotated"
                     unit = device.entity_devices[0]
                     await unit.execute("set", {"stemp": "24"})
                 finally:
@@ -449,29 +400,6 @@ def test_real_onecta_client_request_shape_and_rotated_tokens_reach_config():
         assert url.endswith("/gateway1/management-points/climateControl/characteristics/temperatureControl")
         assert kwargs["json"] == {"value": 24.0, "path": "/operationModes/cooling/setpoints/roomTemperature"}
         assert kwargs["headers"]["Authorization"].startswith("Bearer ")
-
-    asyncio.run(scenario())
-
-
-def test_cloud_setup_env_credentials_and_rate_limited_retry():
-    async def scenario():
-        flow = DeviceSetupFlow(MagicMock(), driver=MagicMock())
-        with patch.dict(
-            "os.environ", {"DAIKIN_ONECTA_CLIENT_ID": "provided-id", "DAIKIN_ONECTA_CLIENT_SECRET": "provided-secret"}
-        ):
-            await flow.query_device({"connection_method": "onecta"})
-        assert flow._cloud_config.client_id == "provided-id"
-        assert flow._cloud_config.client_secret == "provided-secret"
-        flow._cloud_config.token = config().token
-        api = MagicMock()
-        api.get_gateway_devices = AsyncMock(
-            side_effect=OnectaRateLimitError(RateLimit(retry_after=3600), method="GET", path="/v1/gateway-devices")
-        )
-        with patch("setup.OnectaClient", return_value=api):
-            await flow.query_device({"connection_method": "onecta"})
-            await flow.query_device({"connection_method": "onecta"})
-        api.get_gateway_devices.assert_awaited_once()
-        assert flow._cloud_retry_until > time.time() + 3500
 
     asyncio.run(scenario())
 

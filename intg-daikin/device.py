@@ -101,8 +101,7 @@ class Device(ExternalClientDevice):
         try:
             return await self.open(self._session)
         except BaseException:
-            await self._session.close()
-            self._session = None
+            await self.cleanup_resources()
             raise
 
     async def connect_client(self) -> None:

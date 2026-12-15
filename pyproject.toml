@@ -1,6 +1,6 @@
 [project]
 name = "uc-intg-daikin"
-version = "0.1.0"
+version = "0.1.1"
 description = "Daikin local and OneCTA cloud integration for Unfolded Circle"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -16,7 +16,7 @@ urls.Repository = "https://github.com/JackJPowell/uc-intg-daikin"
 dependencies = [
     # Core dependencies
     "ucapi==0.8.0",
-    "ucapi-framework==1.13.0-beta.4",
+    "ucapi-framework==1.13.0-beta.6",
     "pyee>=9.0",
     "pydaikin==2.24.1",
     "daikin-onecta==0.7.11",

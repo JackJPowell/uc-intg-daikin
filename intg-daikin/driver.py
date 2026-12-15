@@ -3,7 +3,7 @@
 import asyncio
 from typing import cast
 
-from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
+from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, OAuthCallbackOptions, get_config_path
 
 from const import DeviceConfig
 from device import Device, create_device
@@ -21,6 +21,7 @@ async def main() -> None:
         entity_classes=[create_entities],
         require_connection_before_registry=True,
         driver_id="daikin",
+        oauth_callbacks=OAuthCallbackOptions(integration_name="Daikin OneCTA"),
     )
     driver.config_manager = BaseConfigManager(
         get_config_path(driver.api.config_dir_path),

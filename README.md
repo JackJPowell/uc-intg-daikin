@@ -80,19 +80,26 @@ rather than a cloud API key or your account password.
 
 1. Sign in at [Daikin's developer portal](https://developer.cloud.daikineurope.com) with the same login method
    and account used in the OneCTA app, and create an application.
-2. Register `http://localhost:8765/onecta/callback` as the application's Redirect URI. You can use another
-   registered return address if needed; it must exactly match the address entered in setup.
+2. Register `https://connect.unfurled.link/oauth/callback` as the application's Redirect URI.
 3. Enter the application's Client ID and Client Secret in setup.
 4. Open the authorization link, sign in on Daikin's website, and grant access.
-5. After Daikin redirects your browser, copy the **entire return URL** from its address bar into the setup
-   form, including `code` and `state`. The return page may say it cannot connect; this is expected because
-   the integration reads the pasted URL instead of running a callback server. No extra port needs opening.
+5. On the relay page, enter the integration host's LAN address and use its button to deliver the sign-in
+   response. Return to integration setup and select Continue.
 6. Finish setup and select the desired units and entities. You add the account once; all its climate units
    share the same connection and polling cycle.
 
 The Client ID and Client Secret are application credentials, not your OneCTA account password. Operators can
 supply them with `DAIKIN_ONECTA_CLIENT_ID` and `DAIKIN_ONECTA_CLIENT_SECRET` so they do not need to be typed
-in setup. `DAIKIN_ONECTA_REDIRECT_URI` can supply a different registered return address.
+in setup. Existing applications using the old localhost redirect must register the relay address before signing
+in again; already saved tokens continue to work.
+
+The framework opens a temporary callback listener on TCP port `10999` during OneCTA authorization. The browser
+must reach this port on the integration host (the Remote for an installed integration, or the computer running
+an external integration). Bridge-networked Docker deployments must publish `10999:10999`; host networking
+uses the host port directly. Local API setup and ordinary token refresh do not open this listener. For bridged
+containers whose LAN address differs from the container address, configure `allowed_hosts` in the driver's
+`OAuthCallbackOptions` with the browser-facing hostname or IP. Multiple integration processes sharing a host
+need separate callback ports or must authorize one at a time.
 
 Cloud polling runs every 15 minutes, with one account request for all units. Successful commands update the
 Remote after Daikin acknowledges them; later polling reconciles changes made elsewhere. Rate-limit responses
@@ -100,8 +107,10 @@ are respected, and the integration avoids immediately polling stale cloud data a
 limits can still be reached through frequent commands or other applications using the same credentials.
 
 Access and refresh tokens are stored locally, refreshed automatically, and saved when Daikin rotates them.
-If access is revoked, update the account through integration setup and sign in again. Keep the integration's
+If access is revoked, select the account and **Update OAuth authorization** in integration setup and sign in again. Keep the integration's
 configuration and configuration backups private because they contain connection credentials and tokens.
+
+**Update information for selected device** changes the account name without signing in again.
 
 Multiple local controllers and OneCTA accounts can coexist. The saved connection method determines how each
 entry connects after setup or restart. Local entity IDs are preserved.
@@ -126,7 +135,6 @@ Useful environment variables:
 | `UC_DISABLE_MDNS_PUBLISH` | Disable integration advertisement if set to `true` |
 | `DAIKIN_ONECTA_CLIENT_ID` | Optional OneCTA application Client ID for setup |
 | `DAIKIN_ONECTA_CLIENT_SECRET` | Optional OneCTA application Client Secret for setup |
-| `DAIKIN_ONECTA_REDIRECT_URI` | Optional registered OAuth return address |
 
 ## Docker
 
@@ -148,7 +156,7 @@ uv run pytest
 ```
 
 Tests use real framework entities and both libraries' data models with isolated network calls. They cover
-local credentials, OAuth state validation and refresh-token rotation, transport selection, cloud account
+local credentials, framework OAuth routing and refresh-token rotation, transport selection, cloud account
 polling, capability detection, command validation, zones, discovery, and connection recovery. They do not replace testing on a controller and Remote.
 
 The entry point is `intg-daikin/driver.py`. The abstract `Device` subclasses `ExternalClientDevice` and owns

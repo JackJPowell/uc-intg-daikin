@@ -1,6 +1,6 @@
 {
   "driver_id": "daikin",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "min_core_api": "0.20.0",
   "name": {
     "en": "Daikin"
@@ -16,23 +16,23 @@
   "home_page": "https://github.com/JackJPowell/uc-intg-daikin",
   "setup_data_schema": {
     "title": {
-      "en": "Daikin setup"
+      "en": "Welcome to Daikin"
     },
     "settings": [
       {
         "id": "info",
         "label": {
-          "en": "Choose your connection"
+          "en": "Connect your air conditioners"
         },
         "field": {
           "label": {
             "value": {
-              "en": "Choose Local API for a connection over your home network, or OneCTA for a cloud-based connection. Local connections may require a username/password or API key. OneCTA uses Daikin browser sign-in."
+              "en": "Set up your Daikin air conditioners to control them from your Remote. The next steps will guide you through connecting your units and adding their controls."
             }
           }
         }
       }
     ]
   },
-  "release_date": "2026-12-14"
+  "release_date": "2026-12-16"
 }

@@ -127,6 +127,48 @@ def test_local_setup_bypasses_relay_and_uses_discovery(tmp_path, relay):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("unsupported_devices", [False, True])
+def test_no_cloud_devices_explains_successful_sign_in_without_saving(tmp_path, relay, unsupported_devices, caplog):
+    async def scenario():
+        flow = make_flow(tmp_path)
+        await begin_cloud(flow)
+        receive(flow)
+        unsupported = MagicMock()
+        unsupported.management_points_by_type.return_value = []
+        exchange_patch, api_patch = provider(gateways=[unsupported] if unsupported_devices else [])
+        with exchange_patch as exchange, api_patch:
+            screen = await submit(flow)
+            assert isinstance(screen, RequestUserInput)
+            assert screen.title == {"en": "No supported Daikin devices found"}
+            settings = {setting["id"]: setting for setting in screen.settings}
+            message = settings["oauth_instructions"]["field"]["label"]["value"]["en"]
+            assert "Sign-in succeeded" in message
+            assert "Nothing was added" in message
+            assert "cancel setup" in message
+            assert ("no supported air conditioners" if unsupported_devices else "no devices") in message
+            assert "Could not validate" not in message
+            assert "oauth_link" not in settings
+            assert settings["oauth_action"]["field"]["dropdown"]["items"] == [
+                {"id": "restart", "label": {"en": "Sign in again"}}
+            ]
+            await submit(flow, oauth_action="continue")
+            exchange.assert_awaited_once()
+        assert not list(flow.config.all())
+        assert not list(BaseConfigManager(str(tmp_path), config_class=DeviceConfig).all())
+        flow._await_setup_completion.assert_not_awaited()
+        assert "OneCTA setup failed" not in caplog.text
+        # A fresh sign-in clears the notice and can complete once units are available.
+        screen = await submit(flow, oauth_action="restart")
+        assert "Nothing was added" not in str(screen)
+        receive(flow)
+        exchange_patch, api_patch = provider()
+        with exchange_patch, api_patch:
+            assert isinstance(await submit(flow), SetupComplete)
+        assert flow.config.get("onecta_account1") is not None
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("status", ["denied", "expired", "failed", "cancelled"])
 def test_terminal_sessions_require_restart_and_abort_clears_credentials(tmp_path, relay, status):
     async def scenario():
@@ -149,7 +191,7 @@ def test_terminal_sessions_require_restart_and_abort_clears_credentials(tmp_path
 
 
 @pytest.mark.parametrize("failure", ["exchange", "no_units", "wrong_account", "save"])
-def test_failed_oauth_update_preserves_existing_account(tmp_path, relay, failure):
+def test_failed_oauth_update_preserves_existing_account(tmp_path, relay, failure, caplog):
     async def scenario():
         original = config()
         flow = make_flow(tmp_path, [original])
@@ -181,6 +223,13 @@ def test_failed_oauth_update_preserves_existing_account(tmp_path, relay, failure
             assert "secret must not be exposed" not in str(result)
             exchange.assert_awaited_once()
         assert flow.config.get(original.identifier) == original
+        assert "secret must not be exposed" not in caplog.text
+        expected_stage = {
+            "exchange": "token exchange",
+            "wrong_account": "account identity validation",
+        }.get(failure)
+        if expected_stage:
+            assert f"OneCTA setup failed during {expected_stage}" in caplog.text
         reloaded = BaseConfigManager(str(tmp_path), config_class=DeviceConfig)
         assert reloaded.get(original.identifier) == original
         await flow.handle_driver_setup(AbortDriverSetup(error="USER_ABORT"))

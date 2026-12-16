@@ -786,7 +786,7 @@ wheels = [
 
 [[package]]
 name = "uc-intg-daikin"
-version = "0.2.0"
+version = "0.2.1"
 source = { virtual = "." }
 dependencies = [
     { name = "daikin-onecta" },
@@ -826,7 +826,7 @@ requires-dist = [
     { name = "pydaikin", specifier = "==2.24.1" },
     { name = "pyee", specifier = ">=9.0" },
     { name = "ucapi", specifier = "==0.8.0" },
-    { name = "ucapi-framework", specifier = "==1.13.0b6" },
+    { name = "ucapi-framework", specifier = "==1.13.0b10" },
 ]
 
 [package.metadata.requires-dev]
@@ -866,16 +866,16 @@ wheels = [
 
 [[package]]
 name = "ucapi-framework"
-version = "1.13.0b6"
+version = "1.13.0b10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
     { name = "pyee" },
     { name = "ucapi" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/f3/78efb96e7608303cc0c7702465ec1bd45224929576541bc30182395e5a28/ucapi_framework-1.13.0b6.tar.gz", hash = "sha256:899846c60d204f0d9bbba40aea0492dec41df896967989db0895a01d16ae5ba1", size = 238079, upload-time = "2026-12-15T02:57:34.201Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c5/45/92bf9d737c7a5c786e840c7aaae1b23d3e2d753dba4c7bc5a9a5402d370a/ucapi_framework-1.13.0b10.tar.gz", hash = "sha256:cccec7216be857a8ed61b061779c78bd1f3e0839679388bc593e5dc127e7b399", size = 242216, upload-time = "2026-12-16T18:16:10.223Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ba/88/fb7926f2a9e3d05b758a02c3de532d8f9d1263e021d5c7f073e9a9523318/ucapi_framework-1.13.0b6-py3-none-any.whl", hash = "sha256:781fdb106c2edde766c18a2d64f4aefe11bf7ea4be99feaf3b755f6135ff816f", size = 135287, upload-time = "2026-12-15T02:57:32.459Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/c6/c1d18102b722ec004f2f6b221d2624964eaee5e9463237caae571bf2577b/ucapi_framework-1.13.0b10-py3-none-any.whl", hash = "sha256:53b958c5a407cbc96a5acbdfe76f7beb8db910196affad5e42b5305a9f807676", size = 138064, upload-time = "2026-12-16T18:16:08.896Z" },
 ]
 
 [[package]]

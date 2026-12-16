@@ -25,6 +25,10 @@ from oauth import AUTHORIZE_URL, SCOPES, exchange_code
 _LOG = logging.getLogger(__name__)
 
 
+class NoCloudClimateUnits(ValueError):
+    """Sign-in succeeded, but the account has nothing supported to add."""
+
+
 def connection_fields() -> list[dict]:
     """Credentials are optional; password selects SKYFi, key selects BRP072C."""
     return [
@@ -50,6 +54,7 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
         super().__init__(*args, **kwargs)
         self._cloud_config: DeviceConfig | None = None
         self._cloud_retry_until = 0.0
+        self._cloud_setup_message: str | None = None
 
     async def get_pre_discovery_screen(self) -> RequestUserInput | None:
         if self.selected_config_entry:
@@ -146,6 +151,7 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
         return self._pre_discovery_data.get("connection_method") == ConnectionMethod.ONECTA
 
     async def prepare_oauth(self, selected_config: DeviceConfig | None) -> None:
+        self._cloud_setup_message = None
         if time.time() < self._cloud_retry_until:
             raise OAuthCallbackError("Daikin is limiting requests. Wait before restarting sign-in.")
         if self.oauth_reauthorization:
@@ -163,6 +169,20 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                 client_id=client_id,
                 client_secret=secret,
             )
+
+    async def get_oauth_screen(self) -> RequestUserInput:
+        screen = await super().get_oauth_screen()
+        if self._cloud_setup_message and self.oauth_error:
+            screen.title = {"en": "No supported Daikin devices found"}
+            for setting in screen.settings:
+                if setting["id"] == "oauth_instructions":
+                    setting["label"] = {"en": "Account devices"}
+                    setting["field"]["label"]["value"] = {"en": self._cloud_setup_message}
+                elif setting["id"] == "oauth_action":
+                    setting["field"]["dropdown"]["items"] = [
+                        {"id": "restart", "label": {"en": "Sign in again"}}
+                    ]
+        return screen
 
     async def continue_after_oauth(self, oauth_data: DeviceConfig) -> DeviceConfig | None:
         # New accounts use framework finalization. Reauthorization uses the save
@@ -195,6 +215,7 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
     async def handle_oauth_response(self, result: OAuthCallbackResult) -> DeviceConfig:
         assert self._cloud_config is not None and result.code is not None
         config = replace(self._cloud_config)
+        stage = "token exchange"
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
                 config.token = await exchange_code(config, session, result.code)
@@ -203,16 +224,40 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                     return config.token["access_token"]
 
                 client = OnectaClient(session, access_token)
+                stage = "gateway discovery"
                 gateways = await client.get_gateway_devices()
                 if not any(g.management_points_by_type("climateControl") for g in gateways):
-                    raise ValueError("No OneCTA climate units were found")
+                    self._cloud_setup_message = (
+                        "Sign-in succeeded, but this OneCTA account has no "
+                        + ("supported air conditioners. " if gateways else "devices. ")
+                        + "Nothing was added. Add a supported air conditioner in the OneCTA app, "
+                        "then sign in again, or cancel setup. If your devices are in another account, "
+                        "sign in with that account instead."
+                    )
+                    raise NoCloudClimateUnits("No OneCTA climate units were found")
+                stage = "account identity validation"
                 config.identifier = "onecta_" + get_account_id(config.token["access_token"])
                 selected = self.selected_config_entry
                 if selected and config.identifier != selected.identifier:
+                    _LOG.warning("OneCTA setup account does not match the configured account")
                     raise ValueError("Sign in with the configured OneCTA account")
             return config
+        except NoCloudClimateUnits:
+            _LOG.info("OneCTA sign-in succeeded, but no supported climate units were found; configuration unchanged")
+            raise
         except OnectaRateLimitError as error:
             self._cloud_retry_until = time.time() + max(60, error.retry_after or 900)
+            _LOG.warning("OneCTA setup rate limited during %s; wait before restarting sign-in", stage)
+            raise
+        except Exception as error:
+            # Exception text/tracebacks can include tokens, client secrets, or provider bodies.
+            status = getattr(error, "status", None)
+            _LOG.warning(
+                "OneCTA setup failed during %s (%s, HTTP status %s)",
+                stage,
+                type(error).__name__,
+                status if type(status) is int else "unavailable",
+            )
             raise
 
     async def save_oauth_configuration(self, oauth_data: DeviceConfig) -> None:

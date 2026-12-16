@@ -1,5 +1,6 @@
 """Daikin provider adapter for framework-managed OAuth token lifecycles."""
 
+import logging
 import math
 import time
 
@@ -11,6 +12,7 @@ from const import DeviceConfig
 AUTHORIZE_URL = "https://idp.onecta.daikineurope.com/v1/oidc/authorize"
 TOKEN_URL = "https://idp.onecta.daikineurope.com/v1/oidc/token"
 SCOPES = "openid onecta:basic.integration offline_access"
+_LOG = logging.getLogger(__name__)
 
 
 async def exchange_code(config: DeviceConfig, session: aiohttp.ClientSession, code: str) -> dict:
@@ -43,6 +45,8 @@ async def _request(config: DeviceConfig, session: aiohttp.ClientSession, values:
             "invalid_client",
             "unauthorized_client",
         ):
+            # Log only known protocol errors, never provider descriptions or credentials.
+            _LOG.warning("OneCTA token request rejected: %s (HTTP %s)", payload["error"], response.status)
             raise OAuthReauthorizationRequired("Daikin authorization expired. Sign in again.")
         response.raise_for_status()
     if not isinstance(payload, dict) or (

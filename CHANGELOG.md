@@ -1,6 +1,6 @@
 # Daikin integration changelog
 
-## v0.2.1 - 12-16-2026
+## v0.2.2 - 12-16-2026
 
 - Choose a local connection or connect through the OneCTA cloud.
 - Sign in with Daikin to control compatible cloud-connected air conditioners.

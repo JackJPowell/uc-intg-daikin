@@ -179,9 +179,7 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                     setting["label"] = {"en": "Account devices"}
                     setting["field"]["label"]["value"] = {"en": self._cloud_setup_message}
                 elif setting["id"] == "oauth_action":
-                    setting["field"]["dropdown"]["items"] = [
-                        {"id": "restart", "label": {"en": "Sign in again"}}
-                    ]
+                    setting["field"]["dropdown"]["items"] = [{"id": "restart", "label": {"en": "Sign in again"}}]
         return screen
 
     async def continue_after_oauth(self, oauth_data: DeviceConfig) -> DeviceConfig | None:

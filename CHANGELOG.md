@@ -1,5 +1,9 @@
 # Daikin integration changelog
 
+## v0.2.4 - 12-20-2026
+
+- Correct release version metadata to consistently use 0.2.4.
+
 ## v0.2.3 - 12-20-2026
 
 - Use ucapi-framework 1.13.0 and its helper for safely applying renewed OneCTA authorization.

@@ -165,6 +165,50 @@ def test_missing_measurements_and_dry_state():
     asyncio.run(scenario())
 
 
+def test_entity_updates_publish_changes_and_filter_unchanged_values():
+    async def scenario():
+        async with connected() as dev:
+            entity = DaikinClimate(CONFIG, dev)
+            await entity.sync_state()
+            registry = entity._api.configured_entities
+            with patch.object(registry, "update_attributes", wraps=registry.update_attributes) as publish:
+                dev.client.values["htemp"] = "24"
+                dev.client.values["stemp"] = "23"
+                await entity.sync_state()
+                publish.assert_called_once_with(
+                    entity.id,
+                    {climate.Attributes.CURRENT_TEMPERATURE: 24.0, climate.Attributes.TARGET_TEMPERATURE: 23.0},
+                )
+                await entity.sync_state()
+                publish.assert_called_once()
+            assert entity.current_temperature == 24
+            assert entity.target_temperature == 23
+
+    asyncio.run(scenario())
+
+
+def test_sensor_unit_change_publishes_unchanged_value_with_unit():
+    async def scenario():
+        async with connected() as dev:
+            entity = next(
+                e for e in create_entities(CONFIG, dev) if isinstance(e, DaikinSensor) and e.key == "inside_temperature"
+            )
+            await entity.sync_state()
+            registry = entity._api.configured_entities
+            # Isolate unit metadata changes from numeric changes: the framework
+            # must retain the reading in the outgoing sensor event after filtering.
+            entity.native_unit = "°F"
+            with patch.object(registry, "update_attributes", wraps=registry.update_attributes) as publish:
+                await entity.sync_state()
+                publish.assert_called_once_with(
+                    entity.id, {sensor.Attributes.UNIT: "°F", sensor.Attributes.VALUE: 23.0}
+                )
+                await entity.sync_state()
+                publish.assert_called_once()
+
+    asyncio.run(scenario())
+
+
 def test_command_errors_and_offline_state():
     async def scenario():
         async with connected() as dev:

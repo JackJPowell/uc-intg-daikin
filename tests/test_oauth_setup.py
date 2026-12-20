@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from daikin_onecta import OnectaRateLimitError, RateLimit
 from test_onecta import config, gateway
-from ucapi import AbortDriverSetup, DriverSetupRequest, RequestUserInput, SetupComplete, UserDataResponse
+from ucapi import AbortDriverSetup, DriverSetupRequest, RequestUserInput, SetupComplete, SetupError, UserDataResponse
 from ucapi_framework import (
     BaseConfigManager,
     BaseIntegrationDriver,
@@ -221,6 +221,8 @@ def test_failed_oauth_update_preserves_existing_account(tmp_path, relay, failure
             await submit(flow)
             assert isinstance(result, RequestUserInput)
             assert "secret must not be exposed" not in str(result)
+            if failure == "wrong_account":
+                assert "Sign in with the configured OneCTA account." in str(result)
             exchange.assert_awaited_once()
         assert flow.config.get(original.identifier) == original
         assert "secret must not be exposed" not in caplog.text
@@ -232,6 +234,59 @@ def test_failed_oauth_update_preserves_existing_account(tmp_path, relay, failure
             assert f"OneCTA setup failed during {expected_stage}" in caplog.text
         reloaded = BaseConfigManager(str(tmp_path), config_class=DeviceConfig)
         assert reloaded.get(original.identifier) == original
+        await flow.handle_driver_setup(AbortDriverSetup(error="USER_ABORT"))
+
+    asyncio.run(scenario())
+
+
+def test_duplicate_cloud_add_preserves_saved_credentials(tmp_path, relay):
+    async def scenario():
+        original = config()
+        flow = make_flow(tmp_path, [original])
+        await flow.handle_driver_setup(DriverSetupRequest(reconfigure=True, setup_data={}))
+        with patch("ucapi_framework.setup.asyncio.sleep", new_callable=AsyncMock):
+            await submit(flow, action="add")
+        await submit(flow, connection_method="onecta")
+        await submit(flow, client_id="client", client_secret="secret", name="Duplicate")
+        receive(flow)
+        replacement = replace(original, token={**original.token, "refresh_token": "replacement"})
+        exchange_patch, api_patch = provider(account=replacement)
+        with exchange_patch as exchange, api_patch:
+            assert isinstance(await submit(flow), SetupError)
+            exchange.assert_awaited_once()
+        assert list(flow.config.all()) == [original]
+        assert BaseConfigManager(str(tmp_path), config_class=DeviceConfig).get(original.identifier) == original
+        flow._await_setup_completion.assert_not_awaited()
+        assert flow.oauth_session is None
+
+    asyncio.run(scenario())
+
+
+def test_oauth_preparation_failure_does_not_commit_or_reexchange(tmp_path, relay):
+    async def scenario():
+        original = config()
+        flow = make_flow(tmp_path, [original])
+        flow.driver.add_configured_device(original, connect=False)
+        device = flow.driver.get_device(original.identifier)
+        device.prepare_for_reconfiguration = AsyncMock(side_effect=RuntimeError("private-details"))
+        device.connect = AsyncMock()
+        await flow.handle_driver_setup(DriverSetupRequest(reconfigure=True, setup_data={}))
+        with patch("ucapi_framework.setup.asyncio.sleep", new_callable=AsyncMock):
+            await submit(flow, action="oauth", choice=original.identifier)
+        receive(flow)
+        replacement = replace(original, token={**original.token, "refresh_token": "replacement"})
+        exchange_patch, api_patch = provider(account=replacement)
+        with exchange_patch as exchange, api_patch, patch.object(flow.config, "commit_updates") as commit:
+            screen = await submit(flow)
+            assert isinstance(screen, RequestUserInput)
+            assert "private-details" not in str(screen)
+            await submit(flow)
+            exchange.assert_awaited_once()
+            commit.assert_not_called()
+        assert flow.config.get(original.identifier) == original
+        assert device.device_config == original
+        # Failed preparation resumes the previous runtime configuration.
+        device.connect.assert_awaited_once()
         await flow.handle_driver_setup(AbortDriverSetup(error="USER_ABORT"))
 
     asyncio.run(scenario())

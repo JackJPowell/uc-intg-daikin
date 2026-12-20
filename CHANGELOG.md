@@ -1,5 +1,10 @@
 # Daikin integration changelog
 
+## v0.2.3 - 12-20-2026
+
+- Use ucapi-framework 1.13.0 and its helper for safely applying renewed OneCTA authorization.
+- Show specific instructions when renewed authorization uses the wrong OneCTA account.
+
 ## v0.2.2 - 12-16-2026
 
 - Choose a local connection or connect through the OneCTA cloud.

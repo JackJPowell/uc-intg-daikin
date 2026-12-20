@@ -165,6 +165,12 @@ transport hooks. `create_device()` selects the implementation from the persisted
 Entities consume the `UnitDevice` protocol and normalized `ControllerState`, without accessing either API
 client. OneCTA units share their account's session, token manager, polling cycle, and command lock.
 
+The integration pins ucapi-framework 1.13.0. OAuth renewal uses `apply_oauth_configuration(restart=True)`
+to drain existing work before saving credentials and rebuild active clients afterward. A reconnect failure
+after saving does not require another sign-in, and standby defers reconnection until wake. Entities publish
+attribute dictionaries through `update()`, benefiting from the framework's change filtering and sensor
+value/unit pairing without mutating registered attributes before publication.
+
 The release workflow uses the shared integration builder and collects both libraries' controller modules.
 For a local executable:
 

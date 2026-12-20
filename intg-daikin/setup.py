@@ -238,7 +238,7 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                 selected = self.selected_config_entry
                 if selected and config.identifier != selected.identifier:
                     _LOG.warning("OneCTA setup account does not match the configured account")
-                    raise ValueError("Sign in with the configured OneCTA account")
+                    raise OAuthCallbackError("Sign in with the configured OneCTA account.")
             return config
         except NoCloudClimateUnits:
             _LOG.info("OneCTA sign-in succeeded, but no supported climate units were found; configuration unchanged")
@@ -259,11 +259,7 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
             raise
 
     async def save_oauth_configuration(self, oauth_data: DeviceConfig) -> None:
-        result = await self.driver.reconfigure_devices(
-            [oauth_data.identifier],
-            commit=lambda: self.config.commit_updates([oauth_data]),
-            restart=True,
-        )
+        result = await self.apply_oauth_configuration([oauth_data], restart=True)
         if result.failed:
             # Authorization is saved. A runtime failure must not trigger another
             # provider exchange or claim the credential commit failed.

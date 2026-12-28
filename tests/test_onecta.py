@@ -12,12 +12,12 @@ import aiohttp
 import pytest
 from daikin_onecta import OnectaRateLimitError, RateLimit
 from daikin_onecta.models import GatewayDevice
-from ucapi import StatusCodes, UserDataResponse, climate
+from ucapi import StatusCodes, UserDataResponse, button, climate
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, OAuthReauthorizationRequired, OAuthTokenManager
 
 from const import ConnectionMethod, DeviceConfig
 from device import Device, create_device
-from entities import DaikinClimate, DaikinSelect, create_entities
+from entities import DaikinClimate, DaikinSelect, DaikinTemperatureButton, create_entities
 from local import LocalDevice
 from oauth import refresh_token
 from onecta import CloudDevice
@@ -168,6 +168,61 @@ def test_old_configs_and_explicit_transport_factory():
             Device(old)  # The shared class is genuinely abstract.
         with pytest.raises(ValueError):
             create_device(replace(old, connection_method="unknown"))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "unit,step,start,expected",
+    [
+        ("°C", 0.5, 22.5, 23),
+        ("°C", 1, 22, 23),
+        ("°C", None, 22, 22.5),
+        ("°C", 0, 22, 22.5),
+        ("°C", -1, 22, 22.5),
+        ("°C", float("nan"), 22, 22.5),
+        ("°F", None, 72, 73),
+        ("°F", 0.5, 72, 72.5),
+    ],
+)
+def test_cloud_temperature_buttons_follow_mode_step_and_native_unit(unit, step, start, expected):
+    async def scenario():
+        payload = gateway_payload()
+        point = payload["managementPoints"][0]
+        setpoints = point["temperatureControl"]["value"]["operationModes"]
+        cooling = setpoints["cooling"]["setpoints"]["roomTemperature"]
+        cooling.update({"value": start, "unit": unit, "minValue": 10, "maxValue": 90})
+        if step is None:
+            del cooling["stepValue"]
+        else:
+            cooling["stepValue"] = step
+        async with cloud([GatewayDevice.from_dict(payload)]) as (device, api, commands):
+            buttons = [
+                e for e in create_entities(device.device_config, device) if isinstance(e, DaikinTemperatureButton)
+            ]
+            assert len(buttons) == 2
+            up, down = buttons
+            assert await up.command("push", websocket=None) == StatusCodes.OK
+            commands.set_temperature.assert_awaited_with("cooling", "roomTemperature", expected)
+            assert await down.command("push", websocket=None) == StatusCodes.OK
+            commands.set_temperature.assert_awaited_with("cooling", "roomTemperature", start)
+            unit_device = up._device
+            unit_device.climate.operation_mode.value = "heating"
+            assert await up.command("push", websocket=None) == StatusCodes.OK
+            commands.set_temperature.assert_awaited_with("heating", "roomTemperature", 23)
+            assert unit_device.climate.setpoint("roomTemperature", "cooling").value == start
+            unit_device.climate.operation_mode.value = "fanOnly"
+            await up.sync_state()
+            assert up.state == button.States.UNAVAILABLE
+            before = commands.set_temperature.await_count
+            assert await up.command("push", websocket=None) == StatusCodes.BAD_REQUEST
+            assert commands.set_temperature.await_count == before
+            unit_device.climate.operation_mode.value = "cooling"
+            unit_device.climate.setpoint("roomTemperature").settable = False
+            await up.sync_state()
+            assert up.state == button.States.UNAVAILABLE
+            assert await up.command("push", websocket=None) == StatusCodes.BAD_REQUEST
+            assert commands.set_temperature.await_count == before
 
     asyncio.run(scenario())
 

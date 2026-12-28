@@ -20,6 +20,7 @@ history are not currently exposed.
 | Control or measurement | Remote entity |
 | --- | --- |
 | Power, heat, cool, automatic heat/cool, fan only, target and current temperature | Climate |
+| Temperature + / Temperature − for the active operating mode | Two buttons per unit |
 | All operating modes, including dry | Mode select |
 | Fan speed and swing | Separate selects, plus climate fan commands |
 | None, away/holiday, eco, boost | Preset select |
@@ -34,6 +35,10 @@ UC's climate API has no dry state or swing/preset controls. Dry appears as `UNKN
 the mode select reports and controls it explicitly. Selects also provide fan control on Remote versions whose
 climate UI does not expose fan controls. Local temperatures use Celsius; cloud climate entities use the unit reported by OneCTA.
 Temperature sensor display conversion is handled by the Remote. Target steps come from pydaikin, including its whole-degree fallback detection.
+
+Temperature buttons adjust the current mode's target by the reported temperature step, falling back to
+0.5 °C or 1 °F in the target's native unit when no valid step is reported. Adjustments stop at the unit's
+temperature limits. The buttons are unavailable while disconnected or in a mode without a writable target.
 
 Zone switches and climate entities share the same controller state. Zone power commands never change main
 system power. Zone temperature changes require system heat/cool mode and remain within ±2 °C of its target;

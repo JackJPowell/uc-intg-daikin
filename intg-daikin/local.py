@@ -45,6 +45,9 @@ class LocalDevice(Device):
 
     async def send(self, action: str, *args: Any, **kwargs: Any) -> None:
         match action:
+            case "adjust_temperature":
+                value = self.data.adjusted_temperature(args[0])
+                await self.client.set({"stemp": str(value)})
             case "power":
                 settings = (
                     {"mode": "off"} if not args[0] else ({"pow": "1"} if isinstance(self.client, DaikinSkyFi) else {})

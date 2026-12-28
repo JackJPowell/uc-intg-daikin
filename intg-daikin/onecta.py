@@ -299,7 +299,7 @@ class CloudUnit:
             target_temperature=number(setpoint.value) if setpoint else None,
             temperature_min=float(setpoint.min_value) if setpoint and setpoint.min_value is not None else 7,
             temperature_max=float(setpoint.max_value) if setpoint and setpoint.max_value is not None else 35,
-            temperature_step=float(setpoint.step_value or 1) if setpoint else 1,
+            temperature_step=number(setpoint.step_value) if setpoint else None,
             temperature_unit="FAHRENHEIT" if setpoint and setpoint.unit == "°F" else "CELSIUS",
             fan_modes=fan_modes,
             fan_mode=fan_mode,
@@ -319,7 +319,10 @@ class CloudUnit:
         cc = self.climate
         api = self.owner._client.climate_control(self.gateway_id, self.point_id)
         mode = cc.current_operation_mode
-        if action == "power":
+        if action == "adjust_temperature":
+            value = self.data.adjusted_temperature(args[0])
+            await self.send("set", {"stemp": str(value)})
+        elif action == "power":
             enabled = args[0]
             if cc.on_off_mode and cc.on_off_mode.settable:
                 await api.set_power(enabled)

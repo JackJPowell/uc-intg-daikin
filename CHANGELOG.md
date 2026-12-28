@@ -1,5 +1,9 @@
 # Daikin integration changelog
 
+## v0.3.0 - 12-28-2026
+
+- Add Temperature + and Temperature − buttons that adjust the active setpoint by the unit's reported step, falling back to 0.5 °C or 1 °F.
+
 ## v0.2.4 - 12-20-2026
 
 - Correct release version metadata to consistently use 0.2.4.

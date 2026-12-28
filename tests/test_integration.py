@@ -8,11 +8,11 @@ import aiohttp
 import pytest
 from pydaikin.daikin_brp069 import DaikinBRP069
 from pydaikin.exceptions import DaikinCommandRejected
-from ucapi import IntegrationSetupError, StatusCodes, climate, sensor, switch
+from ucapi import IntegrationSetupError, StatusCodes, button, climate, sensor, switch
 from ucapi_framework import BaseIntegrationDriver
 
 from const import DeviceConfig
-from entities import DaikinClimate, DaikinSelect, DaikinSensor, DaikinSwitch, create_entities
+from entities import DaikinClimate, DaikinSelect, DaikinSensor, DaikinSwitch, DaikinTemperatureButton, create_entities
 from local import LocalDevice as Device
 from setup import DeviceSetupFlow
 
@@ -87,7 +87,50 @@ def test_minimal_controller_omits_unsupported_entities():
             for key in ("f_rate", "f_dir", "adv", "en_hol", "otemp", "hhum", "shum", "cmpfreq"):
                 del device.client.values[key]
             entities = create_entities(CONFIG, device)
-            assert len(entities) == 4  # climate, mode, power, inside temperature
+            assert len(entities) == 6  # climate, mode, power, inside temperature, temperature buttons
+
+    asyncio.run(scenario())
+
+
+def test_temperature_buttons_adjust_local_target_and_disable_without_setpoint():
+    async def scenario():
+        async with connected() as dev:
+            buttons = [e for e in create_entities(CONFIG, dev) if isinstance(e, DaikinTemperatureButton)]
+            assert len(buttons) == 2
+            up, down = buttons
+
+            async def acknowledge(settings):
+                await asyncio.sleep(0)
+                dev.client.values.update(settings)
+
+            dev.client.set.side_effect = acknowledge
+            assert await asyncio.gather(*(up.command("push", websocket=None) for _ in range(3))) == [StatusCodes.OK] * 3
+            assert dev.data.target_temperature == 24
+            assert await down.command("push", websocket=None) == StatusCodes.OK
+            assert dev.data.target_temperature == 23.5
+            dev.client.values["stemp"] = "35"
+            assert await up.command("push", websocket=None) == StatusCodes.OK
+            assert dev.data.target_temperature == 35
+            dev.client.values["stemp"] = "7"
+            assert await down.command("push", websocket=None) == StatusCodes.OK
+            assert dev.data.target_temperature == 7
+            for mode, target in (("6", "22"), ("2", "M")):
+                dev.client.values.update({"mode": mode, "stemp": target})
+                await up.sync_state()
+                assert up.state == button.States.UNAVAILABLE
+                before = dev.client.set.await_count
+                assert await up.command("push", websocket=None) == StatusCodes.BAD_REQUEST
+                assert dev.client.set.await_count == before
+            dev.client.values.update({"mode": "4", "stemp": "22"})
+            await up.sync_state()
+            assert up.state == button.States.AVAILABLE
+            assert await up.command("push", websocket=None) == StatusCodes.OK
+            assert dev.data.target_temperature == 22.5
+            assert await up.command("bogus", websocket=None) == StatusCodes.NOT_IMPLEMENTED
+            await dev.disconnect()
+            await up.sync_state()
+            assert up.state == button.States.UNAVAILABLE
+            assert await up.command("push", websocket=None) == StatusCodes.SERVICE_UNAVAILABLE
 
     asyncio.run(scenario())
 

@@ -7,9 +7,17 @@ import aiohttp
 from aiohttp.web_exceptions import HTTPForbidden, HTTPUnauthorized
 from daikin_onecta import OnectaAuthenticationError, OnectaConnectionError, OnectaRateLimitError, OnectaRequestError
 from pydaikin.exceptions import DaikinException
-from ucapi import EntityTypes, StatusCodes, climate, select, sensor, switch
+from ucapi import EntityTypes, StatusCodes, button, climate, select, sensor, switch
 from ucapi import number as uc_number
-from ucapi_framework import ClimateEntity, NumberEntity, SelectEntity, SensorEntity, SwitchEntity, create_entity_id
+from ucapi_framework import (
+    ButtonEntity,
+    ClimateEntity,
+    NumberEntity,
+    SelectEntity,
+    SensorEntity,
+    SwitchEntity,
+    create_entity_id,
+)
 
 from const import MODE_OPTIONS, MODES, DeviceConfig
 from device import Device, number
@@ -79,7 +87,7 @@ class DaikinClimate(CommandMixin, ClimateEntity):
                 climate.Options.TEMPERATURE_UNIT: data.temperature_unit,
                 climate.Options.MIN_TEMPERATURE: data.temperature_min,
                 climate.Options.MAX_TEMPERATURE: data.temperature_max,
-                climate.Options.TARGET_TEMPERATURE_STEP: 1 if zone is not None else device.data.temperature_step,
+                climate.Options.TARGET_TEMPERATURE_STEP: 1 if zone is not None else data.target_temperature_step,
                 climate.Options.FAN_MODES: device.data.fan_modes if zone is None else [],
             },
             cmd_handler=self.handle_command,
@@ -112,7 +120,7 @@ class DaikinClimate(CommandMixin, ClimateEntity):
                 self.options[climate.Options.MAX_TEMPERATURE] = system_target + 2
             self.update({climate.Attributes.STATE: state, climate.Attributes.TARGET_TEMPERATURE: target})
         else:
-            self.options[climate.Options.TARGET_TEMPERATURE_STEP] = dev.data.temperature_step
+            self.options[climate.Options.TARGET_TEMPERATURE_STEP] = dev.data.target_temperature_step
             attrs: dict[str, Any] = {
                 climate.Attributes.STATE: state,
                 climate.Attributes.CURRENT_TEMPERATURE: number(dev.data.current_temperature),
@@ -149,7 +157,7 @@ class DaikinClimate(CommandMixin, ClimateEntity):
             else:
                 if not dev.data.target_control or not dev.data.temperature_min <= value <= dev.data.temperature_max:
                     raise ValueError("Temperature outside allowed range")
-                step = dev.data.temperature_step
+                step = dev.data.target_temperature_step
                 await dev.execute("set", {"stemp": str(round(value / step) * step)})
         elif cmd_id == climate.Commands.FAN_MODE and self.zone is None and bool(dev.data.fan_modes):
             value = params["fan_mode"]
@@ -158,6 +166,37 @@ class DaikinClimate(CommandMixin, ClimateEntity):
             await dev.execute("set", {"f_rate": value.lower()})
         else:
             return StatusCodes.NOT_IMPLEMENTED
+        return StatusCodes.OK
+
+
+class DaikinTemperatureButton(CommandMixin, ButtonEntity):
+    """Adjust the active mode's setpoint by one native temperature step."""
+
+    def __init__(self, config: DeviceConfig, device: UnitDevice, direction: int):
+        self._device = device
+        self.direction = direction
+        suffix = "temperature_up" if direction > 0 else "temperature_down"
+        label = "+" if direction > 0 else "−"
+        super().__init__(
+            create_entity_id(EntityTypes.BUTTON, config.identifier, suffix),
+            f"{config.name} Temperature {label}",
+            cmd_handler=self.handle_command,
+        )
+        self.attributes[button.Attributes.STATE] = self._availability()
+        self.subscribe_to_device(device.subscription_device)
+
+    def _availability(self) -> button.States:
+        if self._device.is_connected and self._device.data.can_adjust_temperature:
+            return button.States.AVAILABLE
+        return button.States.UNAVAILABLE
+
+    async def sync_state(self) -> None:
+        self.update({button.Attributes.STATE: self._availability()})
+
+    async def _dispatch(self, cmd_id: str, params: dict) -> StatusCodes:
+        if cmd_id != button.Commands.PUSH:
+            return StatusCodes.NOT_IMPLEMENTED
+        await self._device.execute("adjust_temperature", self.direction)
         return StatusCodes.OK
 
 
@@ -440,7 +479,8 @@ class DaikinSensor(SensorEntity):
 def create_unit_entities(config: DeviceConfig, device: UnitDevice) -> list:
     """Build exactly the controls exposed by either API implementation."""
     data = device.data
-    entities = [DaikinClimate(config, device), DaikinSelect(config, device, "mode")]
+    entities: list = [DaikinClimate(config, device), DaikinSelect(config, device, "mode")]
+    entities += [DaikinTemperatureButton(config, device, direction) for direction in (1, -1)]
     if data.power_control:
         entities.append(DaikinSwitch(config, device, "power"))
     for choices, kind in ((data.fan_modes, "fan_speed"), (data.swing_modes, "swing")):

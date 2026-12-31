@@ -1,5 +1,9 @@
 # Daikin integration changelog
 
+## v0.4.1
+
+- Updates Setup Flow
+
 ## v0.4.0
 
 - Add Conservative (15 min), Balanced (10 min), and Aggressive (8 min) cloud polling profiles in setup and account updates. Existing accounts default to 15 minutes.

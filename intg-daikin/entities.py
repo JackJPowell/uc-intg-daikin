@@ -398,6 +398,7 @@ class DaikinDemandLimit(CommandMixin, NumberEntity):
 # property, display label, native unit, device class, required capability
 SENSORS = (
     ("inside_temperature", "Inside temperature", "°C", sensor.DeviceClasses.TEMPERATURE, None),
+    ("target_temperature", "Set temperature", "°C", sensor.DeviceClasses.TEMPERATURE, None),
     (
         "outside_temperature",
         "Outside temperature",
@@ -466,7 +467,8 @@ class DaikinSensor(SensorEntity):
         if not self._device.is_connected:
             self.set_unavailable()
             return
-        value = number(self._device.data.measurements.get(self.key))
+        data = self._device.data
+        value = number(data.target_temperature if self.key == "target_temperature" else data.measurements.get(self.key))
         self.update(
             {
                 sensor.Attributes.STATE: sensor.States.UNKNOWN if value is None else sensor.States.ON,
@@ -503,7 +505,9 @@ def create_unit_entities(config: DeviceConfig, device: UnitDevice) -> list:
         if data.zone_temperature_control:
             entities.append(DaikinClimate(config, device, index))
     for definition in SENSORS:
-        if definition[0] in data.measurements:
+        if definition[0] in data.measurements or (
+            definition[0] == "target_temperature" and (data.target_control or data.target_temperature is not None)
+        ):
             entities.append(DaikinSensor(config, device, definition))
     return entities
 

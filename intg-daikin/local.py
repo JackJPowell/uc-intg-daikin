@@ -5,6 +5,7 @@ from typing import Any
 
 import aiohttp
 from pydaikin.daikin_base import Appliance
+from pydaikin.daikin_brp069 import DaikinBRP069
 from pydaikin.daikin_skyfi import DaikinSkyFi
 from pydaikin.factory import DaikinFactory
 
@@ -38,7 +39,12 @@ class LocalDevice(Device):
         return await open_client(self.device_config, session)
 
     async def refresh(self) -> None:
-        await self.client.update_status()
+        # BRP069-derived controllers cache unread resources for 15 minutes.
+        # Honor our configured interval even when no entities are subscribed.
+        if isinstance(self.client, DaikinBRP069):
+            await self.client.update_status(force_refresh=True)
+        else:
+            await self.client.update_status()
 
     async def close_transport(self) -> None:
         await self.client.aclose()

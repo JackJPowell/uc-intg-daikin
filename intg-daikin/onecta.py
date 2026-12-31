@@ -65,8 +65,7 @@ class CloudDevice(Device):
 
     @property
     def poll_interval(self) -> float:
-        # 96 account polls/day leaves room for commands under the usual quota.
-        return max(900, self.device_config.poll_interval)
+        return self.device_config.cloud_poll_interval
 
     @property
     def entity_devices(self) -> list[UnitDevice]:

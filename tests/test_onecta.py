@@ -17,7 +17,7 @@ from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, OAuthReaut
 
 from const import ConnectionMethod, DeviceConfig
 from device import Device, create_device
-from entities import DaikinClimate, DaikinSelect, DaikinTemperatureButton, create_entities
+from entities import DaikinClimate, DaikinSelect, DaikinSensor, DaikinTemperatureButton, create_entities
 from local import LocalDevice
 from oauth import refresh_token
 from onecta import CloudDevice
@@ -168,6 +168,52 @@ def test_old_configs_and_explicit_transport_factory():
             Device(old)  # The shared class is genuinely abstract.
         with pytest.raises(ValueError):
             create_device(replace(old, connection_method="unknown"))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("profile,interval", [("conservative", 900), ("balanced", 600), ("aggressive", 480)])
+def test_cloud_polling_profile_controls_runtime_interval(profile, interval):
+    async def scenario():
+        saved = replace(config(), cloud_polling_profile=profile)
+        assert CloudDevice(saved).poll_interval == interval
+
+    asyncio.run(scenario())
+
+
+def test_missing_or_unknown_cloud_polling_profile_defaults_to_fifteen_minutes():
+    async def scenario():
+        saved = asdict(config())
+        del saved["cloud_polling_profile"]
+        saved["poll_interval"] = 15  # The shared local default must not speed up cloud polling.
+        assert CloudDevice(DeviceConfig(**saved)).poll_interval == 900
+        assert CloudDevice(replace(config(), cloud_polling_profile="unknown")).poll_interval == 900
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("native_unit,target", [("°C", 22.5), ("°F", 72)])
+def test_cloud_set_temperature_sensor(native_unit, target):
+    async def scenario():
+        payload = gateway_payload()
+        setpoint = payload["managementPoints"][0]["temperatureControl"]["value"]["operationModes"]["cooling"][
+            "setpoints"
+        ]["roomTemperature"]
+        setpoint.update(unit=native_unit, value=target)
+        if native_unit == "°F":
+            setpoint.update(minValue=60, maxValue=86)
+        async with cloud([GatewayDevice.from_dict(payload)]) as (device, _, _):
+            entity = next(
+                e
+                for e in create_entities(device.device_config, device)
+                if isinstance(e, DaikinSensor) and e.key == "target_temperature"
+            )
+            await entity.sync_state()
+            assert entity.value == target
+            assert entity.unit == native_unit
+            await device.entity_devices[0].execute("set", {"stemp": str(target + 1)})
+            await entity.sync_state()
+            assert entity.value == target + 1
 
     asyncio.run(scenario())
 

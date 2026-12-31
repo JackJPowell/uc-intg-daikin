@@ -42,11 +42,14 @@ async def submit(flow, **values):
     return await flow.handle_driver_setup(UserDataResponse(input_values=values))
 
 
-async def begin_cloud(flow):
+async def begin_cloud(flow, profile="conservative"):
     await flow.handle_driver_setup(DriverSetupRequest(reconfigure=False, setup_data={}))
     await submit(flow, restore=False)
     await submit(flow, connection_method="onecta")
-    return await submit(flow, client_id="client", client_secret="secret", name="Home")
+    form = await submit(flow, client_id="client", client_secret="secret", name="Home")
+    assert "cloud_polling_profile" in {s["id"] for s in form.settings}
+    assert flow.oauth_session is None
+    return await submit(flow, cloud_polling_profile=profile)
 
 
 def receive(flow, code="code"):
@@ -79,10 +82,35 @@ def provider(exchange_error=None, gateways=None, account=None):
     )
 
 
-def test_cloud_authorization_wait_exchange_once_and_persist(tmp_path, relay):
+def test_cloud_polling_screen_validates_choice_before_authorization(tmp_path, relay):
     async def scenario():
         flow = make_flow(tmp_path)
-        form = await begin_cloud(flow)
+        await flow.handle_driver_setup(DriverSetupRequest(reconfigure=False, setup_data={}))
+        await submit(flow, restore=False)
+        await submit(flow, connection_method="onecta")
+        form = await submit(flow, client_id="client", client_secret="secret")
+        field = next(s for s in form.settings if s["id"] == "cloud_polling_profile")
+        dropdown = field["field"]["dropdown"]
+        assert dropdown["value"] == "conservative"
+        assert [item["id"] for item in dropdown["items"]] == ["conservative", "balanced", "aggressive"]
+        assert "8 min" in dropdown["items"][2]["label"]["en"]
+        assert "20 actions/day" in dropdown["items"][2]["label"]["en"]
+        form = await submit(flow, cloud_polling_profile="invalid")
+        assert "cloud_polling_profile" in {s["id"] for s in form.settings}
+        relay[0].assert_not_awaited()
+        await submit(flow, cloud_polling_profile="aggressive")
+        assert flow._cloud_config.cloud_polling_profile == "aggressive"
+        relay[0].assert_awaited_once()
+        await flow.handle_driver_setup(AbortDriverSetup(error="USER_ABORT"))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("profile", ["conservative", "balanced", "aggressive"])
+def test_cloud_authorization_wait_exchange_once_and_persist(tmp_path, relay, profile):
+    async def scenario():
+        flow = make_flow(tmp_path)
+        form = await begin_cloud(flow, profile)
         assert isinstance(form, RequestUserInput)
         assert "response_url" not in {s["id"] for s in form.settings}
         query = parse_qs(urlsplit(flow.oauth_authorization_url).query)
@@ -104,6 +132,11 @@ def test_cloud_authorization_wait_exchange_once_and_persist(tmp_path, relay):
         saved = flow.config.get("onecta_account1")
         assert saved.name == "Home"
         assert saved.poll_interval == 900
+        assert saved.cloud_polling_profile == profile
+        # Verify the selected policy survives loading the configuration from disk.
+        restored = BaseConfigManager(str(tmp_path), config_class=DeviceConfig)
+        assert restored.get(saved.identifier).cloud_polling_profile == profile
+        assert create_device(restored.get(saved.identifier)).poll_interval == saved.cloud_poll_interval
         assert saved.token["refresh_token"] == "refresh"
         assert saved.redirect_uri == query["redirect_uri"][0]
         flow.discovery.discover.assert_not_awaited()
@@ -248,6 +281,7 @@ def test_duplicate_cloud_add_preserves_saved_credentials(tmp_path, relay):
             await submit(flow, action="add")
         await submit(flow, connection_method="onecta")
         await submit(flow, client_id="client", client_secret="secret", name="Duplicate")
+        await submit(flow, cloud_polling_profile="conservative")
         receive(flow)
         replacement = replace(original, token={**original.token, "refresh_token": "replacement"})
         exchange_patch, api_patch = provider(account=replacement)
@@ -294,7 +328,7 @@ def test_oauth_preparation_failure_does_not_commit_or_reexchange(tmp_path, relay
 
 def test_successful_update_reconnects_account_and_preserves_other_entries(tmp_path, relay):
     async def scenario():
-        original = config()
+        original = replace(config(), cloud_polling_profile="balanced")
         local = DeviceConfig("local", "Bedroom", "10.0.0.2")
         flow = make_flow(tmp_path, [original, local])
         flow.driver.add_configured_device(original, connect=False)
@@ -312,6 +346,7 @@ def test_successful_update_reconnects_account_and_preserves_other_entries(tmp_pa
             result = await submit(flow)
         assert isinstance(result, SetupComplete)
         assert flow.config.get(local.identifier) == local
+        assert flow.config.get(original.identifier).cloud_polling_profile == "balanced"
         assert flow.config.get(original.identifier).token["refresh_token"] == "replacement"
         assert device.device_config == flow.config.get(original.identifier)
         assert device._authorization_failed is False
@@ -336,7 +371,7 @@ def test_local_account_oauth_action_does_not_open_listener(tmp_path, relay):
     asyncio.run(scenario())
 
 
-def test_ordinary_cloud_update_changes_name_without_sign_in(tmp_path, relay):
+def test_ordinary_cloud_update_changes_name_and_polling_without_sign_in(tmp_path, relay):
     async def scenario():
         original = config()
         flow = make_flow(tmp_path, [original])
@@ -344,10 +379,14 @@ def test_ordinary_cloud_update_changes_name_without_sign_in(tmp_path, relay):
         with patch("ucapi_framework.setup.asyncio.sleep", new_callable=AsyncMock):
             form = await submit(flow, action="update", choice=original.identifier)
         assert "name" in {setting["id"] for setting in form.settings}
-        result = await submit(flow, name="New account name")
+        field = next(s for s in form.settings if s["id"] == "cloud_polling_profile")
+        assert field["field"]["dropdown"]["value"] == "conservative"
+        result = await submit(flow, name="New account name", cloud_polling_profile="balanced")
         assert isinstance(result, SetupComplete)
         saved = flow.config.get(original.identifier)
         assert saved.name == "New account name"
+        assert saved.cloud_polling_profile == "balanced"
+        assert create_device(saved).poll_interval == 600
         assert saved.token == original.token
         assert saved.client_secret == original.client_secret
         relay[0].assert_not_awaited()
@@ -399,6 +438,7 @@ def test_env_credentials_and_rate_limit_cooldown(tmp_path, relay):
             "os.environ", {"DAIKIN_ONECTA_CLIENT_ID": "env-id", "DAIKIN_ONECTA_CLIENT_SECRET": "env-secret"}
         ):
             await submit(flow)
+            await submit(flow, cloud_polling_profile="conservative")
         assert flow._cloud_config.client_id == "env-id"
         assert flow._cloud_config.client_secret == "env-secret"
         receive(flow)

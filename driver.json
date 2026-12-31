@@ -1,6 +1,6 @@
 {
   "driver_id": "daikin",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "min_core_api": "0.20.0",
   "name": {
     "en": "Daikin"
@@ -34,5 +34,5 @@
       }
     ]
   },
-  "release_date": "2026-12-28"
+  "release_date": "2026-12-30"
 }

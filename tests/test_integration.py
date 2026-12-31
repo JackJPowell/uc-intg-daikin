@@ -66,7 +66,7 @@ def test_capability_factory_and_real_framework_registration():
                 driver.api.configured_entities.add(entity)
             assert len({entity.id for entity in entities}) == len(entities)
             assert len([entity for entity in entities if isinstance(entity, DaikinSelect)]) == 4
-            assert len([entity for entity in entities if isinstance(entity, DaikinSensor)]) == 5
+            assert len([entity for entity in entities if isinstance(entity, DaikinSensor)]) == 6
             for entity in entities:
                 await entity.sync_state()
             main = next(entity for entity in entities if isinstance(entity, DaikinClimate))
@@ -87,7 +87,60 @@ def test_minimal_controller_omits_unsupported_entities():
             for key in ("f_rate", "f_dir", "adv", "en_hol", "otemp", "hhum", "shum", "cmpfreq"):
                 del device.client.values[key]
             entities = create_entities(CONFIG, device)
-            assert len(entities) == 6  # climate, mode, power, inside temperature, temperature buttons
+            assert len(entities) == 7  # climate, mode, power, inside/set temperatures, temperature buttons
+
+    asyncio.run(scenario())
+
+
+def test_local_poll_refreshes_cached_telemetry_without_subscribers():
+    async def scenario():
+        async with connected() as dev:
+            client = dev.client
+            # Use real pydaikin polling and resource caching, isolating only HTTP.
+            del client.update_status
+            client.values.update_by_resource("aircon/get_sensor_info", {"htemp": "23", "hhum": "45"})
+            client.values.update_by_resource("aircon/get_control_info", {"stemp": "22.5"})
+            samples = iter(
+                [
+                    {"htemp": "24", "hhum": "46"},
+                    {"htemp": "25", "hhum": "47"},
+                ]
+            )
+
+            async def fetch(resource):
+                if resource == "aircon/get_sensor_info":
+                    return next(samples)
+                return {"stemp": "23"}
+
+            with patch.object(client, "_get_resource", side_effect=fetch) as request:
+                await dev.refresh()
+                await dev.refresh()  # No entity reads between polls to invalidate the cache.
+            assert request.await_count == 4
+            assert dev.data.measurements["inside_temperature"] == 25
+            assert dev.data.measurements["humidity"] == 47
+            assert dev.data.target_temperature == 23
+
+    asyncio.run(scenario())
+
+
+def test_set_temperature_sensor_tracks_setpoint_and_missing_values():
+    async def scenario():
+        async with connected() as dev:
+            entity = next(
+                e for e in create_entities(CONFIG, dev) if isinstance(e, DaikinSensor) and e.key == "target_temperature"
+            )
+            await entity.sync_state()
+            assert entity.value == 22.5
+            assert entity.unit == "°C"
+            dev.client.values["stemp"] = "24"
+            await entity.sync_state()
+            assert entity.value == 24
+            dev.client.values["stemp"] = "M"
+            await entity.sync_state()
+            assert entity.state == sensor.States.UNKNOWN
+            await dev.disconnect()
+            await entity.sync_state()
+            assert entity.state == sensor.States.UNAVAILABLE
 
     asyncio.run(scenario())
 

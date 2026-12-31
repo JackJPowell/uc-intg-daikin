@@ -28,6 +28,7 @@ history are not currently exposed.
 | AirBase/SKYFi zones | One switch per configured zone |
 | Zone target temperatures, when temperature tables are available | One climate per zone |
 | Inside/outside temperature, current/target humidity, compressor frequency | Sensors |
+| Active set temperature (read only) | Set temperature sensor |
 | Heating/cooling consumption, energy today, compressor power and energy | Sensors |
 | Demand control | Enable switch, manual/auto select, 40–100% power limit number |
 
@@ -39,6 +40,11 @@ Temperature sensor display conversion is handled by the Remote. Target steps com
 Temperature buttons adjust the current mode's target by the reported temperature step, falling back to
 0.5 °C or 1 °F in the target's native unit when no valid step is reported. Adjustments stop at the unit's
 temperature limits. The buttons are unavailable while disconnected or in a mode without a writable target.
+
+To display the setpoint on a page or activity, add the **Set temperature** sensor from the integration's
+available entities. It follows the active mode's setpoint on local and OneCTA units and reports unknown
+when no setpoint is available. `climate.target_temperature` is the command for changing a setpoint;
+it requires a `temperature` parameter. The climate entity also reports the target as an attribute.
 
 Zone switches and climate entities share the same controller state. Zone power commands never change main
 system power. Zone temperature changes require system heat/cool mode and remain within ±2 °C of its target;
@@ -72,6 +78,10 @@ controller requires HTTP authentication, a password alone for SKYFi, or a local 
 Leave credentials blank for controllers that do not need them. Choose a polling interval
 (5–300 seconds, default 15) and add the desired entities.
 
+Each local poll refreshes dynamic controller data, bypassing pydaikin's resource cache on BRP069-derived
+controllers even when no entities are subscribed. These readings come from the controller's local API;
+OneCTA uses Daikin's cloud API and may show changes at a different time.
+
 A username/password pair uses HTTP Basic authentication. A password without a username selects pydaikin's
 SKYFi connection. The local API key is separate from OneCTA authorization.
 
@@ -87,10 +97,11 @@ rather than a cloud API key or your account password.
    and account used in the OneCTA app, and create an application.
 2. Register `https://connect.unfurled.link/oauth/callback` as the application's Redirect URI.
 3. Enter the application's Client ID and Client Secret in setup.
-4. Open the authorization link, sign in on Daikin's website, and grant access.
-5. On the relay page, enter the integration host's LAN address and use its button to deliver the sign-in
+4. Choose a cloud polling profile: Conservative, Balanced, or Aggressive.
+5. Open the authorization link, sign in on Daikin's website, and grant access.
+6. On the relay page, enter the integration host's LAN address and use its button to deliver the sign-in
    response. Return to integration setup and select Continue.
-6. Finish setup and select the desired units and entities. You add the account once; all its climate units
+7. Finish setup and select the desired units and entities. You add the account once; all its climate units
    share the same connection and polling cycle.
 
 The Client ID and Client Secret are application credentials, not your OneCTA account password. Operators can
@@ -106,7 +117,21 @@ containers whose LAN address differs from the container address, configure `allo
 `OAuthCallbackOptions` with the browser-facing hostname or IP. Multiple integration processes sharing a host
 need separate callback ports or must authorize one at a time.
 
-Cloud polling runs every 15 minutes, with one account request for all units. Successful commands update the
+Cloud polling uses one account request for all units. Choose the balance between sensor freshness and
+calls available for control:
+
+| Profile | Poll interval | Estimated actions per day |
+| --- | --- | --- |
+| Conservative (default) | 15 minutes | 100 |
+| Balanced | 10 minutes | 50 |
+| Aggressive | 8 minutes | 20 |
+
+Estimates assume continuous polling against Daikin's 200-call daily quota and one call per action.
+Some actions use multiple calls; reconnects and other clients using the same quota can reduce the allowance.
+The profile is saved per account; configurations without a profile use Conservative (15 minutes).
+These are estimates, not enforced daily action limits.
+
+Successful commands update the
 Remote after Daikin acknowledges them; later polling reconciles changes made elsewhere. Rate-limit responses
 are respected, and the integration avoids immediately polling stale cloud data after commands. Daikin API
 limits can still be reached through frequent commands or other applications using the same credentials.
@@ -115,7 +140,7 @@ Access and refresh tokens are stored locally, refreshed automatically, and saved
 If access is revoked, select the account and **Update OAuth authorization** in integration setup and sign in again. Keep the integration's
 configuration and configuration backups private because they contain connection credentials and tokens.
 
-**Update information for selected device** changes the account name without signing in again.
+**Update information for selected device** changes the account name and cloud polling profile without signing in again.
 
 Multiple local controllers and OneCTA accounts can coexist. The saved connection method determines how each
 entry connects after setup or restart. Local entity IDs are preserved.

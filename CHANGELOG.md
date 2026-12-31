@@ -1,5 +1,11 @@
 # Daikin integration changelog
 
+## v0.4.0
+
+- Add Conservative (15 min), Balanced (10 min), and Aggressive (8 min) cloud polling profiles in setup and account updates. Existing accounts default to 15 minutes.
+- Refresh cached local controller data at the configured polling interval even without entity subscriptions.
+- Add a read-only Set temperature sensor for local and OneCTA units.
+
 ## v0.3.0 - 12-28-2026
 
 - Add Temperature + and Temperature − buttons that adjust the active setpoint by the unit's reported step, falling back to 0.5 °C or 1 °F.

@@ -18,7 +18,7 @@ from pydaikin.exceptions import DaikinException, DaikinUnsupportedError
 from ucapi import IntegrationSetupError, RequestUserInput, SetupError, UserDataResponse
 from ucapi_framework import BaseSetupFlow, OAuthCallbackError, OAuthCallbackResult, OAuthCallbackSession
 
-from const import ConnectionMethod, DeviceConfig
+from const import CLOUD_POLLING_PROFILES, DEFAULT_CLOUD_POLLING_PROFILE, ConnectionMethod, DeviceConfig
 from local import open_client
 from oauth import AUTHORIZE_URL, SCOPES, exchange_code
 
@@ -106,7 +106,49 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                 return self._cloud_credentials_form(
                     "Enter the Client ID and Client Secret for your Daikin application."
                 )
+            if self._pre_discovery_data.get("cloud_polling_profile") not in CLOUD_POLLING_PROFILES:
+                return self._cloud_polling_form()
         return None
+
+    def _cloud_polling_field(self, profile: str = DEFAULT_CLOUD_POLLING_PROFILE) -> dict:
+        return {
+            "id": "cloud_polling_profile",
+            "label": {"en": "Cloud polling"},
+            "field": {
+                "dropdown": {
+                    "value": profile if profile in CLOUD_POLLING_PROFILES else DEFAULT_CLOUD_POLLING_PROFILE,
+                    "items": [
+                        {
+                            "id": key,
+                            "label": {"en": f"{label} — poll every {interval / 60:g} min, about {actions} actions/day"},
+                        }
+                        for key, (label, interval, actions) in CLOUD_POLLING_PROFILES.items()
+                    ],
+                }
+            },
+        }
+
+    def _cloud_polling_form(self) -> RequestUserInput:
+        return RequestUserInput(
+            {"en": "Choose your OneCTA polling frequency"},
+            [
+                self._cloud_polling_field(),
+                {
+                    "id": "info",
+                    "label": {"en": "Polling and actions share the daily allowance"},
+                    "field": {
+                        "label": {
+                            "value": {
+                                "en": "Daikin allows 200 API calls per day. Faster polling leaves fewer calls for "
+                                "control. Action estimates assume continuous polling and one call per action; "
+                                "some actions use multiple calls, and reconnects or other clients may use calls too. "
+                                "One poll updates all units in this account."
+                            }
+                        }
+                    },
+                },
+            ],
+        )
 
     def _client_credentials(self) -> tuple[str, str]:
         return (
@@ -168,6 +210,9 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                 connection_method=ConnectionMethod.ONECTA,
                 client_id=client_id,
                 client_secret=secret,
+                cloud_polling_profile=self._pre_discovery_data.get(
+                    "cloud_polling_profile", DEFAULT_CLOUD_POLLING_PROFILE
+                ),
             )
 
     async def get_oauth_screen(self) -> RequestUserInput:
@@ -281,6 +326,9 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                         "label": {"en": "Account name"},
                         "field": {"text": {"value": selected.name if selected else "Daikin OneCTA"}},
                     },
+                    self._cloud_polling_field(
+                        selected.cloud_polling_profile if selected else DEFAULT_CLOUD_POLLING_PROFILE
+                    ),
                     {
                         "id": "info",
                         "label": {"en": "Sign-in"},
@@ -320,7 +368,10 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
             else self._pre_discovery_data.get("connection_method", ConnectionMethod.LOCAL)
         )
         if selected and method == ConnectionMethod.ONECTA:
-            return replace(selected, name=str(input_values.get("name") or selected.name))
+            profile = input_values.get("cloud_polling_profile", selected.cloud_polling_profile)
+            if profile not in CLOUD_POLLING_PROFILES:
+                return self.get_manual_entry_form()
+            return replace(selected, name=str(input_values.get("name") or selected.name), cloud_polling_profile=profile)
         if method != ConnectionMethod.LOCAL:
             return SetupError(IntegrationSetupError.NOT_FOUND)
         address = str(input_values.get("address", "")).strip()

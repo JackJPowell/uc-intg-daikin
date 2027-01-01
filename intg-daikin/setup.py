@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import time
 from dataclasses import replace
 from typing import Any
@@ -16,13 +17,29 @@ from daikin_onecta import (
 )
 from pydaikin.exceptions import DaikinException, DaikinUnsupportedError
 from ucapi import IntegrationSetupError, RequestUserInput, SetupError, UserDataResponse
-from ucapi_framework import BaseSetupFlow, OAuthCallbackError, OAuthCallbackResult, OAuthCallbackSession
+from ucapi_framework import (
+    BaseSetupFlow,
+    MigrationData,
+    OAuthCallbackError,
+    OAuthCallbackResult,
+    OAuthCallbackSession,
+    create_entity_id,
+)
 
 from const import CLOUD_POLLING_PROFILES, DEFAULT_CLOUD_POLLING_PROFILE, ConnectionMethod, DeviceConfig
 from local import open_client
 from oauth import AUTHORIZE_URL, SCOPES, exchange_code
+from onecta import CloudDevice, CloudUnit
 
 _LOG = logging.getLogger(__name__)
+
+
+def _release_version(value: str) -> tuple[int, int, int] | None:
+    """Read release numbers, including tagged and prerelease driver versions."""
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", value.strip())
+    if match is None:
+        return None
+    return int(match[1]), int(match[2]), int(match[3])
 
 
 class NoCloudClimateUnits(ValueError):
@@ -55,6 +72,49 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
         self._cloud_config: DeviceConfig | None = None
         self._cloud_retry_until = 0.0
         self._cloud_setup_message: str | None = None
+
+    async def is_migration_required(self, previous_version: str) -> bool:
+        """Versions through 0.4.1 used unbounded OneCTA unit identifiers."""
+        version = _release_version(previous_version)
+        return version is not None and version <= (0, 4, 1)
+
+    async def get_migration_data(self, previous_version: str, current_version: str) -> MigrationData:
+        """Replace legacy OneCTA entity references using the cached gateway inventory."""
+        data: MigrationData = {"previous_driver_id": "daikin", "new_driver_id": "daikin", "entity_mappings": []}
+        current = _release_version(current_version)
+        if not await self.is_migration_required(previous_version) or current is None or current < (0, 5, 0):
+            return data
+
+        for config in self.config.all():
+            if config.connection_method != ConnectionMethod.ONECTA:
+                continue
+            device = self.driver.get_device(config.identifier) if self.driver else None
+            if not isinstance(device, CloudDevice) or not device.gateways:
+                raise ValueError("Connect the configured OneCTA accounts before retrying migration.")
+            entity_ids = sorted(self.driver.get_entity_ids_for_device(config.identifier))
+            for gateway in device.gateways:
+                for point in gateway.management_points:
+                    if point.climate_control is None:
+                        continue
+                    unit = CloudUnit(device, gateway.id, point.embedded_id)
+                    identifier = unit.device_config.identifier
+                    legacy_identifier = f"{config.identifier}.{gateway.mac_address or gateway.id}_{point.embedded_id}"
+                    mapped = False
+                    for entity_id in entity_ids:
+                        entity_type, _, unit_id = entity_id.partition(".")
+                        if unit_id != identifier and not unit_id.startswith(identifier + "."):
+                            continue
+                        suffix = unit_id[len(identifier) :].removeprefix(".")
+                        data["entity_mappings"].append(
+                            {
+                                "previous_entity_id": create_entity_id(entity_type, legacy_identifier, suffix),
+                                "new_entity_id": entity_id,
+                            }
+                        )
+                        mapped = True
+                    if not mapped:
+                        raise ValueError("Wait for OneCTA entities to become available before retrying migration.")
+        return data
 
     async def get_pre_discovery_screen(self) -> RequestUserInput | None:
         if self.selected_config_entry:

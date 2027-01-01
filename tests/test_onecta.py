@@ -444,6 +444,110 @@ def test_cloud_entities_share_account_and_use_normalized_state():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "version,required",
+    [
+        ("0.1.0", True),
+        ("0.4.0", True),
+        ("0.4.1", True),
+        ("v0.4.1", True),
+        ("0.4.1-beta.1", True),
+        ("0.4.2", False),
+        ("0.5.0-beta.1", False),
+        ("0.5.0", False),
+        ("1.0.0", False),
+        ("", False),
+        ("invalid", False),
+    ],
+)
+def test_entity_id_migration_version_boundary(version, required):
+    flow = DeviceSetupFlow(MagicMock(), driver=None)
+    assert flow.show_migration_in_ui
+    assert asyncio.run(flow.is_migration_required(version)) is required
+
+
+@pytest.mark.parametrize("mac", ["44:8a:7f:03:f1:00", None])
+def test_setup_migrates_all_legacy_cloud_entities(mac):
+    async def scenario():
+        payload = gateway_payload("gateway1")
+        if mac:
+            payload["managementPoints"].append(
+                {"embeddedId": "gateway", "managementPointType": "gateway", "macAddress": {"value": mac}}
+            )
+        payload["managementPoints"].append({**payload["managementPoints"][0], "embeddedId": "second.climateControl"})
+        async with cloud([GatewayDevice.from_dict(payload), gateway("gateway2")]) as (device, api, _):
+            driver = BaseIntegrationDriver(create_device, [create_entities], driver_id="daikin")
+            driver._device_instances[device.identifier] = device
+            entities = driver.create_entities(device.device_config, device)
+            for entity in entities:
+                driver.api.available_entities.add(entity)
+            local = DeviceConfig("local1", "Local", "192.0.2.1")
+            manager = MagicMock()
+            manager.all.return_value = [local, device.device_config]
+            flow = DeviceSetupFlow(manager, driver=driver)
+
+            data = await flow.get_migration_data("0.4.1", "0.5.0")
+            assert data["previous_driver_id"] == data["new_driver_id"] == "daikin"
+            assert len(data["entity_mappings"]) == len(entities)
+            assert {mapping["new_entity_id"] for mapping in data["entity_mappings"]} == {e.id for e in entities}
+            for entity in entities:
+                unit = entity._device
+                stable_gateway = mac if mac and unit.gateway_id == "gateway1" else unit.gateway_id
+                new_prefix = f"{entity.entity_type}.{unit.device_config.identifier}"
+                legacy_prefix = f"{entity.entity_type}.{device.identifier}.{stable_gateway}_{unit.point_id}"
+                assert {
+                    "previous_entity_id": legacy_prefix + entity.id[len(new_prefix) :],
+                    "new_entity_id": entity.id,
+                } in data["entity_mappings"]
+            # Candidate generation reuses runtime metadata and does not poll the cloud again.
+            api.get_gateway_devices.assert_awaited_once()
+            assert await flow.get_migration_data("0.4.1", "0.5.0") == data
+            assert await flow.get_migration_data("0.4.1", "0.5.0-beta.1") == data
+            for previous, current in [("0.5.0", "0.5.0"), ("0.4.1", "0.4.1"), ("0.4.1", "invalid")]:
+                assert (await flow.get_migration_data(previous, current))["entity_mappings"] == []
+
+            with (
+                patch("ucapi_framework.setup.prepare_migration", new_callable=AsyncMock) as prepare,
+                patch("ucapi_framework.setup.migrate_entities_on_remote", new_callable=AsyncMock) as migrate,
+            ):
+                prepare.return_value = (data, [])
+                migrate.return_value = True
+                result = await flow._handle_migration(
+                    UserDataResponse(
+                        input_values={
+                            "previous_version": "0.4.1",
+                            "current_version": "0.5.0",
+                            "remote_url": "http://192.0.2.2",
+                            "pin": "1234",
+                            "automated": True,
+                        }
+                    )
+                )
+                prepare.assert_awaited_once_with("http://192.0.2.2", data, "1234", None)
+                migrate.assert_awaited_once_with(
+                    remote_url="http://192.0.2.2", migration_data=data, pin="1234", api_key=None
+                )
+                settings = {field["id"]: field["field"] for field in result.settings}
+                assert settings["migration_success"]["checkbox"]["value"] is True
+                assert json.loads(settings["migration_data"]["textarea"]["value"]) == data
+
+            driver.api.available_entities.clear()
+            with pytest.raises(ValueError, match="Wait for OneCTA entities"):
+                await flow.get_migration_data("0.4.1", "0.5.0")
+            device.gateways = []
+            with pytest.raises(ValueError, match="Connect the configured OneCTA accounts"):
+                await flow.get_migration_data("0.4.1", "0.5.0")
+
+    asyncio.run(scenario())
+
+
+def test_entity_id_migration_leaves_local_only_configurations_unchanged():
+    manager = MagicMock()
+    manager.all.return_value = [DeviceConfig("local1", "Local", "192.0.2.1")]
+    flow = DeviceSetupFlow(manager, driver=None)
+    assert asyncio.run(flow.get_migration_data("0.4.1", "0.5.0"))["entity_mappings"] == []
+
+
 @pytest.mark.parametrize("mac", ["44:8a:7f:03:f1:00", None])
 def test_cloud_ids_are_short_stable_and_distinguish_accounts_gateways_and_points(mac):
     async def scenario():

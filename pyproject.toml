@@ -1,6 +1,6 @@
 [project]
 name = "uc-intg-daikin"
-version = "0.5.0b1"
+version = "0.5.0"
 description = "Daikin local and OneCTA cloud integration for Unfolded Circle"
 readme = "README.md"
 requires-python = ">=3.14"

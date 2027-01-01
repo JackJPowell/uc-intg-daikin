@@ -71,6 +71,16 @@ climate zones on a gateway. Hardware and real-account sign-in still need validat
 2. Add Daikin in the Remote's browser configurator.
 3. Choose **Local API** or **OneCTA — cloud-based connection**.
 
+### Upgrading to 0.5.0
+
+OneCTA entity IDs now use a short, stable hash for each unit. When upgrading from 0.4.1 or earlier,
+let the configured OneCTA accounts connect and add the new entities in the Remote configurator.
+Then open Daikin's **Advanced setup**, choose **Migrate Entities**, and enter the previous version
+and the Remote's URL and PIN or API key. Migration replaces the old entity references in activities,
+buttons, and pages with the new hashed IDs. If replacement entities are missing, setup lists them
+so you can add them and retry. Keep the old entities until migration finishes.
+Local entity IDs remain unchanged.
+
 ### Local API
 
 Select a discovered controller or enter its IP address/hostname. Enter a username and password if the local

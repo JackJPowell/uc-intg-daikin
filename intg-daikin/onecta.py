@@ -1,6 +1,7 @@
 """OneCTA cloud account transport and API-independent views of its climate units."""
 
 import asyncio
+import hashlib
 import logging
 import time
 from dataclasses import replace
@@ -31,6 +32,7 @@ class CloudDevice(Device):
         self._read_after = 0.0
         self._authorization_failed = False
         self._tokens: OAuthTokenManager | None = None
+        self._poll_changed = asyncio.Event()
 
     def _persist_token(self, token: dict) -> bool:
         manager = self._config_manager
@@ -65,6 +67,19 @@ class CloudDevice(Device):
 
     @property
     def poll_interval(self) -> float:
+        if self.device_config.cloud_polling_profile == "adaptive":
+            climates = [
+                point.climate_control
+                for gateway in self.gateways
+                for point in gateway.management_points
+                if point.climate_control is not None
+            ]
+            # Unknown power stays on the active cadence until confirmed off.
+            if climates and all(
+                cc.on_off_mode.value == "off" if cc.on_off_mode else cc.current_operation_mode == "off"
+                for cc in climates
+            ):
+                return 1800
         return self.device_config.cloud_poll_interval
 
     @property
@@ -123,11 +138,20 @@ class CloudDevice(Device):
         self.gateways = gateways
 
     async def _poll(self) -> None:
+        loop = asyncio.get_running_loop()
+        last_poll = loop.time()
         try:
             while True:
-                await asyncio.sleep(self.poll_interval)
+                self._poll_changed.clear()
+                delay = max(last_poll + self.poll_interval - loop.time(), self._read_after - time.time(), 0)
+                try:
+                    await asyncio.wait_for(self._poll_changed.wait(), timeout=delay)
+                    continue
+                except TimeoutError:
+                    pass
                 async with self._io_lock:
                     await self._refresh()
+                last_poll = loop.time()
         except asyncio.CancelledError:
             raise
         except OnectaAuthenticationError, OAuthReauthorizationRequired:
@@ -142,6 +166,8 @@ class CloudDevice(Device):
         # OneCTA is eventually consistent. Publish acknowledged changes and avoid
         # a GET after every PATCH, which would rapidly consume the account quota.
         self._read_after = time.time() + 30
+        if self.device_config.cloud_polling_profile == "adaptive":
+            self._poll_changed.set()
         self.push_update()
 
     async def send(self, action: str, *args: Any, **kwargs: Any) -> None:
@@ -174,8 +200,10 @@ class CloudUnit:
         gateway, point = self._models()
         stable_gateway = gateway.mac_address or gateway.id
         # Keep the account ID prefix so framework subscription lookup can route
-        # every child entity to the configured account device.
-        identifier = f"{owner.identifier}.{stable_gateway}_{point_id}"
+        # every child entity to the configured account device. Bound the unit
+        # portion to leave room for the Remote's namespace in sensor widgets.
+        unit_id = hashlib.sha256(f"{stable_gateway}\0{point_id}".encode()).hexdigest()[:16]
+        identifier = f"{owner.identifier}.{unit_id}"
         name = point.name.value if point.name else gateway.display_name
         self.device_config = replace(owner.device_config, identifier=identifier, name=name)
 

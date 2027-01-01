@@ -1,5 +1,10 @@
 # Daikin integration changelog
 
+## v0.5.0-beta.1
+
+- Shorten OneCTA unit entity IDs to leave room for the Remote's namespace in sensor widgets. Existing OneCTA entities must be re-added and their activity/page references updated when testing this change; local entity IDs are unchanged.
+- Add an Adaptive cloud polling option: every 5 minutes when any unit is on, or 30 minutes when all units are off. Power commands reschedule the next poll without an immediate cloud refresh.
+
 ## v0.4.1
 
 - Updates Setup Flow

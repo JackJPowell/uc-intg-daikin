@@ -92,9 +92,11 @@ def test_cloud_polling_screen_validates_choice_before_authorization(tmp_path, re
         field = next(s for s in form.settings if s["id"] == "cloud_polling_profile")
         dropdown = field["field"]["dropdown"]
         assert dropdown["value"] == "conservative"
-        assert [item["id"] for item in dropdown["items"]] == ["conservative", "balanced", "aggressive"]
+        assert [item["id"] for item in dropdown["items"]] == ["conservative", "balanced", "aggressive", "adaptive"]
         assert "8 min" in dropdown["items"][2]["label"]["en"]
         assert "20 actions/day" in dropdown["items"][2]["label"]["en"]
+        assert "5 min" in dropdown["items"][3]["label"]["en"]
+        assert "30 min" in dropdown["items"][3]["label"]["en"]
         form = await submit(flow, cloud_polling_profile="invalid")
         assert "cloud_polling_profile" in {s["id"] for s in form.settings}
         relay[0].assert_not_awaited()
@@ -106,7 +108,7 @@ def test_cloud_polling_screen_validates_choice_before_authorization(tmp_path, re
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("profile", ["conservative", "balanced", "aggressive"])
+@pytest.mark.parametrize("profile", ["conservative", "balanced", "aggressive", "adaptive"])
 def test_cloud_authorization_wait_exchange_once_and_persist(tmp_path, relay, profile):
     async def scenario():
         flow = make_flow(tmp_path)
@@ -371,7 +373,8 @@ def test_local_account_oauth_action_does_not_open_listener(tmp_path, relay):
     asyncio.run(scenario())
 
 
-def test_ordinary_cloud_update_changes_name_and_polling_without_sign_in(tmp_path, relay):
+@pytest.mark.parametrize("profile,interval", [("balanced", 600), ("adaptive", 300)])
+def test_ordinary_cloud_update_changes_name_and_polling_without_sign_in(tmp_path, relay, profile, interval):
     async def scenario():
         original = config()
         flow = make_flow(tmp_path, [original])
@@ -381,12 +384,12 @@ def test_ordinary_cloud_update_changes_name_and_polling_without_sign_in(tmp_path
         assert "name" in {setting["id"] for setting in form.settings}
         field = next(s for s in form.settings if s["id"] == "cloud_polling_profile")
         assert field["field"]["dropdown"]["value"] == "conservative"
-        result = await submit(flow, name="New account name", cloud_polling_profile="balanced")
+        result = await submit(flow, name="New account name", cloud_polling_profile=profile)
         assert isinstance(result, SetupComplete)
         saved = flow.config.get(original.identifier)
         assert saved.name == "New account name"
-        assert saved.cloud_polling_profile == "balanced"
-        assert create_device(saved).poll_interval == 600
+        assert saved.cloud_polling_profile == profile
+        assert create_device(saved).poll_interval == interval
         assert saved.token == original.token
         assert saved.client_secret == original.client_secret
         relay[0].assert_not_awaited()

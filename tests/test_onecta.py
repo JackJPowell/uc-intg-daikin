@@ -20,7 +20,7 @@ from device import Device, create_device
 from entities import DaikinClimate, DaikinSelect, DaikinSensor, DaikinTemperatureButton, create_entities
 from local import LocalDevice
 from oauth import refresh_token
-from onecta import CloudDevice
+from onecta import CloudDevice, CloudUnit
 from setup import DeviceSetupFlow
 
 
@@ -172,11 +172,81 @@ def test_old_configs_and_explicit_transport_factory():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("profile,interval", [("conservative", 900), ("balanced", 600), ("aggressive", 480)])
+@pytest.mark.parametrize(
+    "profile,interval", [("conservative", 900), ("balanced", 600), ("aggressive", 480), ("adaptive", 300)]
+)
 def test_cloud_polling_profile_controls_runtime_interval(profile, interval):
     async def scenario():
         saved = replace(config(), cloud_polling_profile=profile)
         assert CloudDevice(saved).poll_interval == interval
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "powers,expected",
+    [(["off"], 1800), (["on"], 300), (["off", "off"], 1800), (["off", "on"], 300), ([None], 300)],
+)
+def test_adaptive_polling_uses_all_units_power(powers, expected):
+    async def scenario():
+        device = CloudDevice(replace(config(), cloud_polling_profile="adaptive"))
+        for index, power in enumerate(powers):
+            payload = gateway_payload(str(index))
+            point = payload["managementPoints"][0]
+            if power is None:
+                del point["onOffMode"]
+                del point["operationMode"]
+            else:
+                point["onOffMode"]["value"] = power
+            device.gateways.append(GatewayDevice.from_dict(payload))
+        assert device.poll_interval == expected
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode,expected", [("off", 1800), ("heating", 300)])
+def test_adaptive_polling_supports_operation_mode_power(mode, expected):
+    async def scenario():
+        device = CloudDevice(replace(config(), cloud_polling_profile="adaptive"))
+        payload = gateway_payload()
+        del payload["managementPoints"][0]["onOffMode"]
+        payload["managementPoints"][0]["operationMode"]["value"] = mode
+        device.gateways = [GatewayDevice.from_dict(payload)]
+        assert device.poll_interval == expected
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_adaptive_power_commands_reschedule_pending_poll_without_extra_get(enabled):
+    async def scenario():
+        async with cloud() as (device, api, _):
+            await device._stop_worker(device._poll_task)
+            device._device_config = replace(device.device_config, cloud_polling_profile="adaptive")
+            device.gateways[0].management_points[0].climate_control.on_off_mode.value = "off" if enabled else "on"
+            delays = []
+
+            async def wait(awaitable, timeout):
+                delays.append(timeout)
+                if len(delays) == 1:
+                    await device.execute("unit", "gateway1", "climateControl", "power", enabled)
+                    return await awaitable
+                awaitable.close()
+                if len(delays) == 2:
+                    raise TimeoutError
+                raise asyncio.CancelledError
+
+            with (
+                patch("onecta.asyncio.wait_for", side_effect=wait),
+                patch.object(device, "_refresh", new_callable=AsyncMock) as refresh,
+            ):
+                with pytest.raises(asyncio.CancelledError):
+                    await device._poll()
+            initial, changed = (1800, 300) if enabled else (300, 1800)
+            assert initial - 1 < delays[0] <= initial
+            assert changed - 1 < delays[1] <= changed
+            refresh.assert_awaited_once()
+            api.get_gateway_devices.assert_awaited_once()  # only the initial connection GET
 
     asyncio.run(scenario())
 
@@ -370,6 +440,52 @@ def test_cloud_entities_share_account_and_use_normalized_state():
             assert await climates[0].command("hvac_mode", {"hvac_mode": "HEAT"}, websocket=None) == StatusCodes.OK
             commands.set_operation_mode.assert_awaited_with("heating")
             assert device.poll_interval >= 900
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mac", ["44:8a:7f:03:f1:00", None])
+def test_cloud_ids_are_short_stable_and_distinguish_accounts_gateways_and_points(mac):
+    async def scenario():
+        payload = gateway_payload("gateway-" + "x" * 100)
+        if mac:
+            payload["managementPoints"].append(
+                {"embeddedId": "gateway", "managementPointType": "gateway", "macAddress": {"value": mac}}
+            )
+        payload["managementPoints"].append(
+            {**payload["managementPoints"][0], "embeddedId": "second-climate-point-" + "y" * 100}
+        )
+        async with cloud([GatewayDevice.from_dict(payload)]) as (device, _, commands):
+            device._device_config = replace(device.device_config, identifier="onecta_" + "a" * 32)
+            driver = BaseIntegrationDriver(create_device, [create_entities], require_connection_before_registry=True)
+            entities = driver.create_entities(device.device_config, device)
+            ids = {entity.id for entity in entities}
+            assert len(ids) == len(entities)
+            assert ids == {entity.id for entity in driver.create_entities(device.device_config, device)}
+            assert all(driver.device_from_entity_id(entity.id) == device.identifier for entity in entities)
+            outside = next(e for e in entities if isinstance(e, DaikinSensor) and e.key == "outside_temperature")
+            assert len(outside.id) == 83
+            assert len("daikin.main." + outside.id) <= 110
+            assert all(len("daikin.main." + entity.id) <= 110 for entity in entities)
+            unit = outside._device
+            original_id = unit.device_config.identifier
+            unit.climate.operation_mode.value = "heating"
+            payload["managementPoints"][0]["name"]["value"] = "Renamed room"
+            device.gateways = [GatewayDevice.from_dict(payload)]
+            assert CloudUnit(device, payload["id"], "climateControl").device_config.identifier == original_id
+            await outside._device.execute("power", False)
+            commands.set_power.assert_awaited_once_with(False)
+            device._client.climate_control.assert_called_with(payload["id"], "climateControl")
+            if mac:
+                device.gateways[0].id = "replacement-cloud-gateway-id"
+                assert (
+                    CloudUnit(device, device.gateways[0].id, "climateControl").device_config.identifier == original_id
+                )
+            other_payload = gateway_payload("another-gateway")
+            device.gateways.append(GatewayDevice.from_dict(other_payload))
+            assert CloudUnit(device, "another-gateway", "climateControl").device_config.identifier != original_id
+            device._device_config = replace(device.device_config, identifier="onecta_" + "b" * 32)
+            assert CloudUnit(device, device.gateways[0].id, "climateControl").device_config.identifier != original_id
 
     asyncio.run(scenario())
 

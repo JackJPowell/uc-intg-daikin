@@ -97,7 +97,7 @@ rather than a cloud API key or your account password.
    and account used in the OneCTA app, and create an application.
 2. Register `https://connect.unfurled.link/oauth/callback` as the application's Redirect URI.
 3. Enter the application's Client ID and Client Secret in setup.
-4. Choose a cloud polling profile: Conservative, Balanced, or Aggressive.
+4. Choose a cloud polling profile: Conservative, Balanced, Aggressive, or Adaptive.
 5. Open the authorization link, sign in on Daikin's website, and grant access.
 6. On the relay page, enter the integration host's LAN address and use its button to deliver the sign-in
    response. Return to integration setup and select Continue.
@@ -117,6 +117,11 @@ containers whose LAN address differs from the container address, configure `allo
 `OAuthCallbackOptions` with the browser-facing hostname or IP. Multiple integration processes sharing a host
 need separate callback ports or must authorize one at a time.
 
+The beta shortens OneCTA entity IDs to allow sensor widgets to fit the Remote's ID limit. Existing
+OneCTA entities must be re-added and their references in activities and pages updated when testing
+this beta. Local entity IDs are unchanged. Keep a Remote backup before testing if you plan to return
+to the previous release.
+
 Cloud polling uses one account request for all units. Choose the balance between sensor freshness and
 calls available for control:
 
@@ -125,11 +130,20 @@ calls available for control:
 | Conservative (default) | 15 minutes | 100 |
 | Balanced | 10 minutes | 50 |
 | Aggressive | 8 minutes | 20 |
+| Adaptive | 5 minutes when any unit is on; 30 minutes when all are off | Depends on time on |
 
 Estimates assume continuous polling against Daikin's 200-call daily quota and one call per action.
 Some actions use multiple calls; reconnects and other clients using the same quota can reduce the allowance.
 The profile is saved per account; configurations without a profile use Conservative (15 minutes).
 These are estimates, not enforced daily action limits.
+
+Adaptive uses the power state of all units in the account, including units enabled but temporarily idle.
+Unknown power states use the 5-minute interval until confirmed off. Commands through this integration
+reschedule polling using the acknowledged power state; changes made elsewhere can take up to 30 minutes
+to appear while all units are off. Adaptive polling uses approximately `48 + (10 × hours with any unit on)`
+calls per 24 hours: 128 calls at 8 hours on, or 168 at 12 hours on. Continuous operation uses 288 polling
+calls and exceeds the allowance. Adaptive does not track or reserve quota; existing rate-limit backoff
+still applies.
 
 Successful commands update the
 Remote after Daikin acknowledges them; later polling reconciles changes made elsewhere. Rate-limit responses

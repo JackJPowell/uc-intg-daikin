@@ -120,7 +120,13 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                     "items": [
                         {
                             "id": key,
-                            "label": {"en": f"{label} — poll every {interval / 60:g} min, about {actions} actions/day"},
+                            "label": {
+                                "en": (
+                                    f"{label} — 5 min when any unit is on, 30 min when all are off"
+                                    if key == "adaptive"
+                                    else f"{label} — poll every {interval / 60:g} min, about {actions} actions/day"
+                                )
+                            },
                         }
                         for key, (label, interval, actions) in CLOUD_POLLING_PROFILES.items()
                     ],
@@ -142,7 +148,9 @@ class DeviceSetupFlow(BaseSetupFlow[DeviceConfig]):
                                 "en": "Daikin allows 200 API calls per day. Faster polling leaves fewer calls for "
                                 "control. Action estimates assume continuous polling and one call per action; "
                                 "some actions use multiple calls, and reconnects or other clients may use calls too. "
-                                "One poll updates all units in this account."
+                                "One poll updates all units in this account. Adaptive usage depends on time on; "
+                                "continuous operation exceeds the allowance. External power changes can take "
+                                "30 minutes to appear while all units are off."
                             }
                         }
                     },

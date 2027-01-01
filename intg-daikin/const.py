@@ -10,10 +10,12 @@ class ConnectionMethod(StrEnum):
 
 
 # Profile ID: (display name, poll interval in seconds, estimated daily actions).
+# Adaptive uses its active interval here; its action allowance depends on usage.
 CLOUD_POLLING_PROFILES = {
     "conservative": ("Conservative", 900, 100),
     "balanced": ("Balanced", 600, 50),
     "aggressive": ("Aggressive", 480, 20),
+    "adaptive": ("Adaptive", 300, None),
 }
 DEFAULT_CLOUD_POLLING_PROFILE = "conservative"
 
